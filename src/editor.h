@@ -39,6 +39,7 @@ class Editor : public QMainWindow {
     QScrollArea *scroll, *paletteScroll;
     QLabel *mapInfo, *location, *hint, *modeInfo;
     QAction *grid, *dim, *hideHigher, *erase, *copy, *paste, *cut;
+    QAction *onlineMenu;
     QAction *collisions, *savePrefabAction, *renameAction;
     QList<QAction *> modes, tools;
     QList<LayerButton *> layerButtons;

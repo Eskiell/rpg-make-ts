@@ -215,6 +215,9 @@ QIcon icon(QString name) {
         poly({{2, 7}, {12, 2}, {22, 7}, {12, 12}}, 0x7ec2ef);
         poly({{2, 7}, {12, 12}, {12, 22}, {2, 17}}, 0x478bce);
         poly({{12, 12}, {22, 7}, {22, 17}, {12, 22}}, 0x2763a9);
+    } else if (name == "online") {
+        p.drawImage(QRect(0, 2, 18, 18), sprite(1));
+        p.drawImage(QRect(7, 5, 18, 18), sprite(2));
     } else if (name == "play") {
         pen(0x276436);
         poly({{5, 2}, {22, 12}, {5, 22}}, 0x3caa36);

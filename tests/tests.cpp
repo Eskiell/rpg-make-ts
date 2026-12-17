@@ -1,5 +1,6 @@
 #include "dialogs.h"
 #include "editor.h"
+#include "online.h"
 #include "play.h"
 #include "scripts.h"
 #include <QtTest/QTest>
@@ -69,9 +70,15 @@ void storage() {
     project.maps[1].set(3, {1, 2}, 4);
     project.maps[1].set(4, {1, 2}, 35);
     project.title = "The Sky — 星";
+    CHECK(!project.multiplayerMenu && !QUuid(project.worldId).isNull());
+    const auto fingerprint = projectFingerprint(project);
+    project.multiplayerMenu = true;
+    CHECK(projectFingerprint(project) == fingerprint);
     CHECK(saveProject(project, path, error));
     auto loaded = loadProject(path, error);
     CHECK(loaded && loaded->title == project.title && loaded->scripts == project.scripts);
+    CHECK(loaded->multiplayerMenu && loaded->worldId == project.worldId);
+    CHECK(projectFingerprint(*loaded) == fingerprint);
     CHECK(loaded->maps == project.maps && loaded->passage == project.passage);
     CHECK(loaded->aboveCharacters == project.aboveCharacters);
     CHECK(loaded->prefabs == project.prefabs && !runtimeData(project).contains("prefabs"));
@@ -86,6 +93,10 @@ void storage() {
     CHECK(exported && exported->maps == project.maps && exported->scripts == project.scripts);
     CHECK(exported->prefabs.isEmpty());
     CHECK(exported->aboveCharacters == project.aboveCharacters && exported->passage == project.passage);
+    CHECK(exported->multiplayerMenu && exported->worldId == project.worldId);
+    CHECK(projectFingerprint(*exported) == fingerprint);
+    exported->worldId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    CHECK(projectFingerprint(*exported) != fingerprint);
     QFile saved(path);
     CHECK(saved.open(QIODevice::ReadOnly));
     const auto json = QJsonDocument::fromJson(saved.readAll()).object();
@@ -98,6 +109,8 @@ void storage() {
         saved.close();
     };
     auto legacy = json;
+    legacy.remove("worldId");
+    legacy.remove("multiplayerMenu");
     legacy.remove("aboveCharacters");
     legacy.remove("prefabs");
     auto legacyMaps = legacy["maps"].toArray();
@@ -130,6 +143,12 @@ void storage() {
     writeProject(legacy);
     auto upgraded = loadProject(path, error);
     CHECK(upgraded && upgraded->passage[32] == Inherit && upgraded->passage[48] == Block);
+    CHECK(!upgraded->multiplayerMenu && !QUuid(upgraded->worldId).isNull());
+    const auto copyPath = dir.filePath("copy.rpgw");
+    CHECK(QFile::copy(path, copyPath));
+    auto copy = loadProject(copyPath, error);
+    CHECK(copy && copy->worldId == upgraded->worldId &&
+          projectFingerprint(*copy) == projectFingerprint(*upgraded));
     CHECK(upgraded->aboveCharacters.contains(32) && !upgraded->aboveCharacters.contains(48));
     CHECK(upgraded->passage[34] == Open && upgraded->passage[35] == Block);
     CHECK(upgraded->scripts == project.scripts && upgraded->prefabs.isEmpty());
@@ -144,10 +163,16 @@ void storage() {
     writeProject(legacy);
     auto customized = loadProject(path, error);
     CHECK(customized && customized->scripts.at(mapScript).source == custom);
+    CHECK(customized->worldId != upgraded->worldId);
     auto rejectProject = [&](QJsonObject invalid) {
         writeProject(invalid);
         CHECK(!loadProject(path, error));
     };
+    for (const auto key : {"worldId", "multiplayerMenu"}) {
+        auto invalid = json;
+        invalid[key] = "invalid";
+        rejectProject(invalid);
+    }
     auto malformed = json;
     auto library = malformed["prefabs"].toArray();
     library.append(library.first());
@@ -1493,6 +1518,8 @@ Main.scene = new class {
     ed.hide();
 }
 } // namespace
+void onlineTests();
+void onlineGuiTests();
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     styleEditor();
@@ -1509,6 +1536,8 @@ int main(int argc, char **argv) {
         definitions();
         layerTools();
         gui();
+        onlineTests();
+        onlineGuiTests();
     } catch (const std::exception &e) {
         std::cerr << e.what() << std::endl;
         return 1;

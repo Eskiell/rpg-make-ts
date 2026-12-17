@@ -1,4 +1,5 @@
 #include "project.h"
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 
@@ -137,7 +138,7 @@ Collision Project::collisionAt(const Map &map, QPoint cell) const {
     return it->condition ? Collision::ConditionalEvent : Collision::SolidEvent;
 }
 
-Project::Project() : passage(Builtins, Inherit) {
+Project::Project() : worldId(QUuid::createUuid().toString(QUuid::WithoutBraces)), passage(Builtins, Inherit) {
     maps.insert(1, Map("Map001"));
     for (int id : {1, 2, 3, 5, 6, 7, 28, 29, 30, 31, 86, 87, 133, 134, 135, 136, 137, 138})
         passage[id] = Open;
@@ -183,6 +184,7 @@ bool Project::addSheet(QString name, const QImage &image) {
 namespace rpg {
 Project Project::sample() {
     Project p;
+    p.worldId = "a594f356-61c1-4c27-b180-02f89a98bf6a";
     p.title = "The Willow Vale";
     p.start = {12, 12};
     Map village("Willowbrook", {36, 26}), inn("The Lantern Inn", {20, 15}, 85),

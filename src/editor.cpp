@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "dialogs.h"
+#include "online.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -262,6 +263,16 @@ void Editor::createActions() {
     auto *game = menuBar()->addMenu("&Game");
     bar->addSeparator();
     action(game, "Playtest", "play", Qt::Key_F12, [this] { testGame(); });
+    auto *online = action(game, "Multiplayer…", "online", Qt::SHIFT | Qt::Key_F12,
+                          [this] { multiplayerDialog(this, project); });
+    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(online)))
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    onlineMenu = action(game, "Multiplayer Menu in Exported Game", "", {}, [this](bool enabled) {
+        auto next = project;
+        next.multiplayerMenu = enabled;
+        commit(next, active, "Multiplayer Menu", false);
+    });
+    onlineMenu->setCheckable(true);
     action(game, "Change Title…", "", {}, [this] {
         bool ok = false;
         QString name =
@@ -291,7 +302,7 @@ void Editor::createActions() {
             "position.\n"
             "F9   Edit passage and draw order in Tilesets. Right-click a palette tile for quick access.\n"
             "F10   Manage PNG tilesets\nF11   Edit TypeScript "
-            "scripts\nF12   Playtest\n\n"
+            "scripts\nF12   Playtest     Shift+F12   Multiplayer\n\n"
             "Right-click the map tree to add a map. Double-click a map to change its size, fog, "
             "particles or entry transition.\n\n"
             "Play with arrow keys, Space or Enter to interact, I for inventory and Esc to return.");
@@ -299,7 +310,7 @@ void Editor::createActions() {
     action(help, "About RPG Make TS", "", {}, [this] {
         QMessageBox::about(
             this, "About RPG Make TS",
-            "RPG Make TS 0.13.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
+            "RPG Make TS 0.14.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
     });
 }
 void Editor::chooseMode(int index) {
@@ -386,6 +397,7 @@ void Editor::switchMap(int id) {
     updateInfo();
 }
 void Editor::refresh(bool rebuild) {
+    onlineMenu->setChecked(project.multiplayerMenu);
     updateTileCounts();
     if (rebuild) {
         setWindowTitle(project.title + "[*] — RPG Make TS");

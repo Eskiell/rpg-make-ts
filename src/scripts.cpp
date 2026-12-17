@@ -14,7 +14,19 @@ static void initializeCompiler() {
 }
 
 namespace rpg {
+bool validWorldValues(const QJsonObject &values) {
+    for (auto it = values.begin(); it != values.end(); ++it) {
+        const int id = it.key().toInt();
+        if (id < 1 || id > 999 || QString::number(id) != it.key() || !it.value().isDouble() ||
+            !qIsFinite(it.value().toDouble()))
+            return false;
+    }
+    return true;
+}
+
 namespace {
+constexpr qsizetype maxOnlineSave = 256 * 1024;
+
 // The QuickJS constant expands to a C compound literal on 64-bit targets.
 QT_WARNING_PUSH
 QT_WARNING_DISABLE_CLANG("-Wc99-extensions")
@@ -216,11 +228,13 @@ QString ScriptError::describe(const QList<Script> &scripts) const {
 struct ScriptSession::Impl : Engine {
     QList<Source> sources;
     JSValue frame = undefinedValue;
+    JSValue online = undefinedValue;
     Impl() : Engine(192) {}
     ~Impl() {
         limit(2000);
         eval("if (typeof Behaviour !== 'undefined') Behaviour.removeAll();", "shutdown");
         JS_FreeValue(ctx, frame);
+        JS_FreeValue(ctx, online);
     }
 
     ScriptError runtimeError() {
@@ -257,9 +271,36 @@ struct ScriptSession::Impl : Engine {
             JS_SetPropertyUint32(ctx, array, i, JS_NewString(ctx, keys[i].toUtf8().constData()));
         return {ctx, array};
     }
+    Value invoke(JSValue object, const char *method, int argc, JSValue *args) {
+        auto key = JS_NewAtom(ctx, method);
+        auto result = JS_Invoke(ctx, object, key, argc, args);
+        JS_FreeAtom(ctx, key);
+        return {ctx, result};
+    }
+    ScriptError readObject(const Value &value, QJsonObject &out) {
+        if (JS_IsException(value))
+            return runtimeError();
+        Value encoded(ctx, JS_JSONStringify(ctx, value, undefinedValue, undefinedValue));
+        if (JS_IsException(encoded))
+            return runtimeError();
+        size_t size = 0;
+        const char *text = JS_ToCStringLen(ctx, &size, encoded);
+        if (!text)
+            return runtimeError();
+        QJsonDocument data;
+        if (size <= maxOnlineSave)
+            data = QJsonDocument::fromJson(QByteArray::fromRawData(text, size));
+        JS_FreeCString(ctx, text);
+        if (size > maxOnlineSave)
+            return {"Online data exceeds 256 KiB.", -1, 1, "Online"};
+        if (!data.isObject())
+            return {"Expected a JSON object.", -1, 1, "Online"};
+        out = data.object();
+        return {};
+    }
     ScriptError tick(Frame &out, const QStringList &pressed, const QStringList &held) {
         out = {};
-        limit(2000);
+        limit(JS_IsUndefined(online) ? 2000 : 100);
         if (JS_IsUndefined(frame)) {
             auto callback = eval("(pressed, held) => Main.frame(pressed, held)", "frame");
             if (JS_IsException(callback))
@@ -338,6 +379,114 @@ ScriptError ScriptSession::run(const Script &script, int index) {
 }
 ScriptError ScriptSession::frame(Frame &out, const QStringList &pressed, const QStringList &held) {
     return impl->tick(out, pressed, held);
+}
+
+ScriptError ScriptSession::beginOnline(const QString &name, const QJsonObject &saved,
+                                       const QJsonObject &world) {
+    auto &vm = *impl;
+    if (!JS_IsUndefined(vm.online))
+        return {"This session is already online.", -1, 1, "Online"};
+    auto bytes = QJsonDocument(saved).toJson(QJsonDocument::Compact);
+    if (bytes.size() > maxOnlineSave)
+        return {"Character data exceeds 256 KiB.", -1, 1, "Online"};
+
+    // Projects saved before multiplayer keep their own script list. Supply the adapter only in this VM.
+    vm.limit(2000);
+    auto missing = vm.eval("typeof Online === 'undefined'", "online");
+    if (JS_IsException(missing))
+        return vm.runtimeError();
+    if (JS_ToBool(vm.ctx, missing))
+        if (auto error = vm.load(scriptTemplate("Online").source, -1))
+            return error;
+    auto adapter = vm.eval("Online", "online");
+    if (JS_IsException(adapter))
+        return vm.runtimeError();
+    auto utf8 = name.toUtf8();
+    Value player(vm.ctx, JS_NewStringLen(vm.ctx, utf8.constData(), utf8.size()));
+    Value data(vm.ctx, JS_ParseJSON(vm.ctx, bytes.constData(), bytes.size(), "character.json"));
+    Value initial(vm.ctx, vm.json(world));
+    if (JS_IsException(player) || JS_IsException(data) || JS_IsException(initial))
+        return vm.runtimeError();
+    JSValue args[] = {player, data, initial};
+    auto result = vm.invoke(adapter, "begin", 3, args);
+    if (JS_IsException(result))
+        return vm.runtimeError();
+    vm.online = JS_DupValue(vm.ctx, adapter);
+    return {};
+}
+
+ScriptError ScriptSession::setOnlineWorld(const QJsonObject &world) {
+    auto &vm = *impl;
+    if (JS_IsUndefined(vm.online))
+        return {"The session is offline.", -1, 1, "Online"};
+    if (world["count"].toInt(-1) < 0 || !world["players"].isArray() || !world["values"].isObject() ||
+        !validWorldValues(world["values"].toObject()))
+        return {"Invalid world update.", -1, 1, "Online"};
+    vm.limit(100);
+    Value data(vm.ctx, vm.json(world));
+    if (JS_IsException(data))
+        return vm.runtimeError();
+    auto result = vm.invoke(vm.online, "updateWorld", 1, &data.value);
+    return JS_IsException(result) ? vm.runtimeError() : ScriptError{};
+}
+
+ScriptError ScriptSession::onlineState(QJsonObject &out, bool save) {
+    auto &vm = *impl;
+    out = {};
+    if (JS_IsUndefined(vm.online))
+        return {"The session is offline.", -1, 1, "Online"};
+    vm.limit(100);
+    JSValue arg = JS_NewBool(vm.ctx, save);
+    auto state = vm.invoke(vm.online, "state", 1, &arg);
+    if (JS_IsException(state))
+        return vm.runtimeError();
+
+    // Read pose fields directly. JSON encoding is only needed for saves and nonempty shared writes.
+    static constexpr struct {
+        const char *name;
+        int low, high;
+    } fields[] = {{"map", 1, 999999},
+                  {"x", 0, MaxExtent - 1},
+                  {"y", 0, MaxExtent - 1},
+                  {"px", 0, MaxExtent * Tile - 1},
+                  {"py", 0, MaxExtent * Tile - 1},
+                  {"facing", 0, 3},
+                  {"step", 0, 2},
+                  {"graphic", 0, 6}};
+    QJsonObject snapshot;
+    for (const auto &field : fields) {
+        auto value = state.property(field.name);
+        if (JS_IsException(value))
+            return vm.runtimeError();
+        double number;
+        if (!JS_IsNumber(value) || JS_ToFloat64(vm.ctx, &number, value) || !qIsFinite(number) ||
+            number < field.low || number > field.high || int(number) != number)
+            return {QString("Invalid character field %1.").arg(field.name), -1, 1, "Online"};
+        snapshot.insert(field.name, int(number));
+    }
+    auto visible = state.property("onMap");
+    if (JS_IsException(visible))
+        return vm.runtimeError();
+    if (!JS_IsBool(visible))
+        return {"Invalid map visibility.", -1, 1, "Online"};
+    snapshot.insert("onMap", bool(JS_ToBool(vm.ctx, visible)));
+    auto pending = state.property("writes");
+    QJsonObject writes;
+    if (!JS_IsUndefined(pending)) {
+        if (auto error = vm.readObject(pending, writes))
+            return error;
+        if (!validWorldValues(writes))
+            return {"Invalid shared variables.", -1, 1, "Online"};
+    }
+    snapshot.insert("writes", writes);
+    if (save) {
+        QJsonObject character;
+        if (auto error = vm.readObject(state.property("save"), character))
+            return error;
+        snapshot.insert("save", character);
+    }
+    out = snapshot;
+    return {};
 }
 
 void DefinitionIndex::build(const QList<Script> &scripts) {

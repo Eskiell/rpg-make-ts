@@ -1,6 +1,6 @@
 # RPG Make TS
 
-RPG Make TS is a C++20 and Qt Widgets editor for top-down, tile-based role-playing games. It opens **The Willow Vale**, a playable sample with three linked maps. Press **F11** to edit TypeScript game logic and **F12** to run it. Choose **File → New Project** to start with a grass field or **File → Open Sample Project** to return to the example. Press F1 for a quick reference.
+RPG Make TS is a C++20 and Qt Widgets editor for top-down, tile-based role-playing games. It opens **The Willow Vale**, a playable sample with three linked maps. Press **F11** to edit TypeScript game logic and **F12** to run it. Use **Shift+F12** to test a [multiplayer world](#multiplayer-worlds). Choose **File → New Project** to start with a grass field or **File → Open Sample Project** to return to the example. Press F1 for a quick reference.
 
 The map workflow follows the [RPG Maker XP mapping manual](https://www.rpg-maker.fr/dl/monos/aide/xp/source/rpgxp/map.html). The editor uses original artwork and a versioned JSON project format with the extension `.rpgw`. RPG Maker XP project files, the full RGSS API, RTP content and external autotile sheets are unsupported.
 
@@ -78,7 +78,7 @@ New maps start with effects off and instant transitions.
 4. Create a chest with **Switch ON** set to 1, **Give Item** and **Run once**. The chest becomes available after the battle. The sample demonstrates this on Pinewood Trail.
 5. For a doorway, use the **None** graphic, **Player Touch** and **Transfer Player**. Coordinates start at zero in the upper left. The status bar shows the cell under the pointer.
 
-F9 opens the database for the hero, items, enemies and passage settings. Events support a single condition and an ordered list of seven command types. Combat is a one-hero, one-enemy encounter. Game progress, inventory and switches last for the current session. Audio, persistent game saves and multiple event pages are outside this version.
+F9 opens the database for the hero, items, enemies and passage settings. Events support a single condition and an ordered list of seven command types. Combat is a one-hero, one-enemy encounter. Offline progress lasts for the current session. Online characters use server saves. Audio and multiple event pages are outside this version.
 
 ## Script Editor (F11)
 
@@ -125,6 +125,7 @@ Navigation includes unchecked sections and uses the current draft without execut
 | `RPG_Data` | Database records and map data from the editor |
 | `Scene_Map`, `Scene_Battle`, `Scene_Item`, `Scene_Gameover` | Scene transitions, attacks, rewards, menus and defeat |
 | `Window_*`, `Spriteset_Map` | Dialogue, status, inventory, sprites and camera |
+| `Online`, `Village` (sample) | Multiplayer state, character saves and the cooperative lantern event |
 | `Input`, `Graphics`, `Main` | Key bindings, drawing commands, initialization and frame updates |
 
 The host creates a fresh QuickJS runtime per game, loads the database as `dataProject` and runs enabled sections in order. The editor compiles event snippets into functions before play. The C++ host calls `Main.frame(pressed, held)` directly and reads the returned draw commands. Returning `null` ends play.
@@ -197,9 +198,54 @@ Use **Game → Playtest** (F12) or the green triangle. Use the arrow keys or WAS
 
 **File → Save Project** writes an editable `.rpgw` file. The editor and player accept only the `RPG Make TS 1` format with the language set to `typescript`. Earlier project formats cannot be opened. Keep their original files and editor if you need to revisit them. **File → Create Game Folder** creates a fresh folder containing the game snapshot and RPGPlayer. Keep `Game.rpgw` next to the player. Launch RPGPlayer to play. A later export requires a new folder name. For a macOS game with bundled Qt libraries, export from the packaged editor described below.
 
+## Multiplayer worlds
+
+Press **Shift+F12** or choose **Game → Multiplayer…**. Pick a name and an avatar, then select **Test with two players**. This starts a temporary local server and opens two game windows. Click a window to control that character. Press **T** to chat on the current map, **Enter** to send or **Esc** to cancel. Closing the lobby stops the server and discards preview progress.
+
+In **The Willow Vale**, keep Rowan at the starting point. In the second window move one tile right, face up and press Space to speak with Mira. With another player within three steps, the two travelers light the lanterns and fireflies appear for everyone in Willowbrook. Edit this event in **F11 → Village**.
+
+### Host or join a persistent world
+
+1. Open the same project or game export on every computer. Use **Start server** in one lobby. By default only that computer can connect. To host on a trusted private network, check **Allow trusted LAN connections** first. This listens on all IPv4 interfaces.
+2. Keep the host lobby open. Click **Join world** there to play as the host. On another computer, enter the host's LAN address and port (default TCP 42770) and choose **Join world**. Each player needs a different name of 1–16 letters, digits, underscores or hyphens.
+3. To include a mode selector, enable **Game → Multiplayer Menu in Exported Game** before exporting. RPGPlayer then offers **Single Player** and **Multiplayer** at launch. With the option off, launching it normally starts the offline game.
+
+**Use trusted networks only.** Traffic, including the random character key, travels over plain TCP. This version has no encrypted transport, server identity verification or account recovery. Keep the port off the public Internet. Connect only to hosts you trust.
+
+The server runs the project's TypeScript for each player. Clients send key changes and chat. The server resolves movement, collisions, transfers and events, then sends drawing commands to the local renderer. Characters can pass one another. Map chat, name tags and the nearby list follow map transfers. Battles, inventory, switches and ordinary map events belong to each character.
+
+### Share a rule in F11
+
+The **Online** section exposes `Online.connected`, `Online.name`, `Online.count` (the whole server) and `Online.players` (other characters on this map, with `name`, `x`, `y` and `graphic`). To count visits across all players, put this in an event's **Script** command.
+
+```ts
+if (Online.connected) {
+    const visits = Online.get(2) + 1;
+    Online.set(2, visits);
+    message(`You are visitor ${visits}.`);
+}
+```
+
+Shared IDs 1–999 hold finite numbers and default to zero. The sample reserves ID 1 for the lanterns. The server applies writes in player order within a tick. A shared change and a character checkpoint are separate saves, so make one-time shared rewards safe to repeat. The server loads a built-in adapter for older projects without an Online section. To edit that adapter or reference its types in older projects, add [Online.ts](scripts/Online.ts) as an enabled section before **Main**.
+
+### Run a dedicated server
+
+The following commands use the macOS player from an exported game folder. Run the first in one terminal and the second in another. The server needs no display. Use Ctrl+C to save and stop.
+
+```sh
+./RPGPlayer.app/Contents/MacOS/RPGPlayer --server --bind 127.0.0.1 --port 42770 --world-dir ./world --max-players 64
+./RPGPlayer.app/Contents/MacOS/RPGPlayer --join 127.0.0.1 --port 42770 --name Rowan --avatar 2
+```
+
+Use `--online` to open the lobby or `--play` to skip the mode selector. The editor executable accepts the same modes plus an optional project path. A dedicated server defaults to 64 slots and accepts `--max-players` from 1 to 256. This is a connection limit. Actual capacity depends on scripts, map size, player density and network speed. Each connection uses its own QuickJS session in a single server process.
+
+The server writes a checkpoint about every 15 seconds, on disconnect and on shutdown. A character resumes from the last stable map state after an interrupted event or battle. The default adapter saves position, actor stats, gold, steps, items, switches, self switches and JSON-compatible variables. Removed maps and blocked return tiles fall back to the project start. Use one server per world directory.
+
+World saves and local character keys live under `RPG Make TS/Worlds/<worldId>` and `RPG Make TS/Profiles` in the system's application data directory. On macOS this is `~/Library/Application Support`. Each project keeps its world ID across edits and exports. Keep the same host address, port, name and local profile directory when reconnecting. Back up both the world and the players' key files. The server stores only a hash of each key. Use `--world-dir` on the server or `--profile-dir` with `--join` to select other directories.
+
 ## Build on macOS
 
-Install Xcode Command Line Tools, CMake, Ninja and Qt 6.5 or later with Widgets and Test. On the first configure, CMake downloads [QuickJS](https://bellard.org/quickjs/) and [TypeScript](https://www.typescriptlang.org/) and checks their SHA-256 digests. Versions and download locations are pinned in [cmake/TypeScript.cmake](cmake/TypeScript.cmake). The build links QuickJS and embeds the compiler and declaration files in the editor and player.
+Install Xcode Command Line Tools, CMake, Ninja and Qt 6.5 or later with Widgets, Network and Test. On the first configure, CMake downloads [QuickJS](https://bellard.org/quickjs/) and [TypeScript](https://www.typescriptlang.org/) and checks their SHA-256 digests. Versions and download locations are pinned in [cmake/TypeScript.cmake](cmake/TypeScript.cmake). The build links QuickJS and embeds the compiler and declaration files in the editor and player.
 
 ```sh
 brew install cmake ninja qtbase
@@ -210,6 +256,8 @@ cmake --build build-ts --parallel
 ctest --test-dir build-ts --output-on-failure
 open "build-ts/RPG Make TS.app" --args --scripts
 ```
+
+The automated tests use temporary loopback sockets. To check the dedicated server with simulated players, run `python3 tools/test-world.py "build-ts/RPG Make TS.app/Contents/MacOS/RPG Make TS" 64`. It starts a disposable sample world, checks map presence, chat, movement and shutdown saves, then removes its temporary data.
 
 Package the editor and its standalone player with Qt libraries in a fresh output directory.
 
@@ -232,6 +280,8 @@ The editor accepts an optional project path, `--scripts [project.rpgw]`, `--play
 - `src/compiler.js` hosts the compiler, type checker, source mapping and language service.
 - `src/scripts.cpp` manages QuickJS contexts, diagnostics and calls to the game.
 - `src/play.*` forwards keyboard input and renders the frames returned by the scripts.
+- `src/worldserver.cpp`, `src/online*` and `src/worldwire.h` implement the world server, clients, lobby and launch modes.
+- `tests/online*.cpp` exercise multiplayer sessions, world persistence and the two-window lobby.
 - `tests/tests.cpp` checks editing, storage, TypeScript, events, combat and the exported player. Set `RPG_PREVIEWS` to an existing directory to capture test windows.
 
 See `Contents/Resources/ThirdPartyNotices.txt` in the macOS bundles for the QuickJS and TypeScript licenses.
