@@ -12,7 +12,9 @@ The map workflow follows the [RPG Maker XP mapping manual](https://www.rpg-maker
 - Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). The Select tool copies, cuts and clears all three tile layers together. After pasting, click to place or press Escape to cancel. Events are edited separately.
 - Press 1, 2 or 4 for full, half or quarter scale. G toggles the grid, D dims other layers and H hides layers above the current one.
 - **Tools → Material Manager** imports and exports PNG sheets. An imported sheet must be 256 pixels wide with complete rows of 32-pixel tiles. All maps share the palette. Imports are embedded in the project.
-- **Tools → Database → Tilesets** sets passage. Click a tile to cycle through open, blocked or inherited from below. The topmost tile with an explicit setting takes priority.
+- **F9 → Tilesets** controls passage and draw order for built-in and imported tiles. Right-click a tile or selection in the palette to open its settings directly. Click or drag across tiles to select them. Changes affect every use of the selected tiles throughout the project.
+- For a tree, select the four canopy tiles and choose **Walk behind**. They draw above the player and map events. Movement follows the ground underneath, so water and fences still block the path. Select the two trunk tiles and choose **Solid base**. The built-in trees already use these settings.
+- To adjust either rule independently, use **Passage** and **Draw order**. The highest layer with an explicit passage setting controls movement. The blue arrow marks tiles drawn above characters. The preview shows the drawing order. Press **OK** and then **F12** to try walking through the map.
 - **File → Export Map as PNG** renders the three tile layers at full size without the grid, events or start marker.
 
 ## Build an encounter

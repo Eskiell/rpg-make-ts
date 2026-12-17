@@ -3,7 +3,8 @@
 
 namespace rpg {
 Tiles::Tiles(const Project &project)
-    : atlas(Columns * Tile, project.passage.size() / Columns * Tile, QImage::Format_ARGB32_Premultiplied) {
+    : atlas(Columns * Tile, project.passage.size() / Columns * Tile, QImage::Format_ARGB32_Premultiplied),
+      aboveCharacters(project.aboveCharacters) {
     atlas.fill(Qt::transparent);
     QPainter p(&atlas);
     p.drawImage(0, 0, villageTiles());
@@ -55,7 +56,12 @@ void Tiles::drawTile(QPainter &p, QPoint cell, int id, int scale) const {
     if (id)
         p.drawImage(QRect(cell * scale, QSize(scale, scale)), atlas, source(id));
 }
-void Tiles::draw(QPainter &p, const Map &m, QRect area, int scale, int layer, bool hide) const {
+void Tiles::draw(QPainter &p, const Map &m, QRect area, int scale, int layer, bool hide, Pass pass) const {
+    if (pass == Pass::All) {
+        draw(p, m, area, scale, layer, hide, Pass::Below);
+        draw(p, m, area, scale, layer, hide, Pass::Above);
+        return;
+    }
     area &= m.bounds();
     for (int l = 0; l < 3; ++l) {
         if (hide && layer >= 0 && layer < 3 && l > layer)
@@ -65,7 +71,7 @@ void Tiles::draw(QPainter &p, const Map &m, QRect area, int scale, int layer, bo
             for (int x = area.left(); x <= area.right(); ++x) {
                 QPoint cell(x, y);
                 int id = m.tile(l, cell);
-                if (!id)
+                if (!id || aboveCharacters.contains(id) != (pass == Pass::Above))
                     continue;
                 int edges = 0;
                 if (id >= 2 && id <= 6) {

@@ -52,6 +52,7 @@ class Editor : public QMainWindow {
     void pick(Stamp s);
     void updateInfo();
     void editEvent(QPoint pos);
+    void openDatabase(QRect tilesetSelection = {});
     void testGame();
     void exportImage();
     bool canDiscard();

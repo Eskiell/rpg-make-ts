@@ -75,7 +75,9 @@ Project::Project() : passage(Builtins, Inherit) {
     for (int id : {4,  16, 17, 18, 19, 20, 21, 22, 23, 24, 25,  26,  27,  61,  62,
                    69, 70, 71, 77, 78, 79, 85, 93, 94, 95, 139, 140, 141, 142, 143})
         passage[id] = Block;
-    for (int i = 32; i < 56; ++i)
+    for (int i = TreeTop; i < TreeBase; ++i)
+        aboveCharacters.insert(i);
+    for (int i = TreeBase; i < TreeBase + Columns; ++i)
         passage[i] = Block;
     for (int base : {56, 96})
         for (int y = 0; y < 5; ++y)

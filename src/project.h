@@ -8,6 +8,7 @@
 
 namespace rpg {
 constexpr int Tile = 32, Columns = 8, BuiltinRows = 18, Builtins = Columns * BuiltinRows;
+constexpr int TreeTop = 32, TreeBase = TreeTop + 2 * Columns;
 constexpr int MaxExtent = 300, MaxMaps = 200, MaxRows = 512;
 inline QRect cellRange(QPoint a, QPoint b) {
     return QRect({qMin(a.x(), b.x()), qMin(a.y(), b.y())}, QPoint(qMax(a.x(), b.x()), qMax(a.y(), b.y())));
@@ -84,6 +85,7 @@ struct Project {
     QList<Enemy> enemies = {{"Forest slime", 32, 5, 12}, {"Stone guardian", 68, 10, 40}};
     QList<Sheet> sheets;
     QList<quint8> passage;
+    QSet<int> aboveCharacters;
     QMap<int, Map> maps;
     int startMap = 1;
     QPoint start = {9, 7};

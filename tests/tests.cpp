@@ -45,12 +45,16 @@ void storage() {
     QString error;
     CHECK(!project.addSheet("Wrong", QImage(240, 32, QImage::Format_RGB32)));
     CHECK(project.addSheet("Imported", villageTiles()));
+    project.aboveCharacters.insert(Builtins + 1);
+    project.aboveCharacters.remove(32);
+    project.passage[32] = Block;
     project.maps[1].set(0, {1, 2}, Builtins + 1);
     project.title = "The Sky — 星";
     CHECK(saveProject(project, path, error));
     auto loaded = loadProject(path, error);
     CHECK(loaded && loaded->title == project.title && loaded->scripts == project.scripts);
     CHECK(loaded->maps == project.maps && loaded->passage == project.passage);
+    CHECK(loaded->aboveCharacters == project.aboveCharacters);
     CHECK(loaded->sheets.size() == 1 &&
           loaded->sheets[0].image.pixel(45, 16) == villageTiles().pixel(45, 16));
     CHECK(project.references(2) && !project.references(2, {20, 15}));
@@ -60,18 +64,38 @@ void storage() {
     CHECK(!packageGame(project, folder, error));
     auto exported = loadProject(folder + "/Game.rpgw", error);
     CHECK(exported && exported->maps == project.maps && exported->scripts == project.scripts);
+    CHECK(exported->aboveCharacters == project.aboveCharacters && exported->passage == project.passage);
     QFile saved(path);
     CHECK(saved.open(QIODevice::ReadOnly));
     const auto json = QJsonDocument::fromJson(saved.readAll()).object();
     saved.close();
     CHECK(json["format"] == "RPG Make PHP 1" && json["language"] == "php");
-    auto rejectProject = [&](QJsonObject invalid) {
+    auto writeProject = [&](const QJsonObject &object) {
         CHECK(saved.open(QIODevice::WriteOnly));
-        auto bytes = QJsonDocument(invalid).toJson();
+        auto bytes = QJsonDocument(object).toJson();
         CHECK(saved.write(bytes) == bytes.size());
         saved.close();
+    };
+    auto legacy = json;
+    legacy.remove("aboveCharacters");
+    auto oldPassage = legacy["passage"].toArray();
+    for (int id = 32; id < 56; ++id)
+        oldPassage[id] = Block;
+    oldPassage[34] = Open;
+    legacy["passage"] = oldPassage;
+    writeProject(legacy);
+    auto upgraded = loadProject(path, error);
+    CHECK(upgraded && upgraded->passage[32] == Inherit && upgraded->passage[48] == Block);
+    CHECK(upgraded->aboveCharacters.contains(32) && !upgraded->aboveCharacters.contains(48));
+    CHECK(upgraded->passage[34] == Open && upgraded->passage[35] == Block);
+    CHECK(upgraded->scripts == project.scripts);
+    auto rejectProject = [&](QJsonObject invalid) {
+        writeProject(invalid);
         CHECK(!loadProject(path, error));
     };
+    auto invalidOrder = json;
+    invalidOrder["aboveCharacters"] = QJsonArray{int(project.passage.size())};
+    rejectProject(invalidOrder);
     for (const auto &key : {"format", "language", "scripts"}) {
         auto incomplete = json;
         incomplete.remove(key);
@@ -118,6 +142,77 @@ struct TestGame {
         return QJsonDocument(tick(key).draws).toJson().contains(text);
     }
 };
+void trees() {
+    auto p = Project::sample();
+    for (int id = 32; id < 56; ++id) {
+        CHECK(p.passage[id] == (id < 48 ? Inherit : Block));
+        CHECK(p.aboveCharacters.contains(id) == (id < 48));
+    }
+    // Approach the apple tree from the left, walk behind it and try to enter the trunk.
+    p.start = {8, 2};
+    const auto out = qEnvironmentVariable("RPG_PREVIEWS");
+    if (!out.isEmpty()) {
+        QString error;
+        CHECK(saveProject(p, out + "/tree-test.rpgw", error));
+    }
+    auto &map = p.maps[1];
+    CHECK(map.tile(2, {9, 2}) == 36);
+    map.set(0, {27, 14}, 4);
+    map.set(1, {27, 14}, 0);
+    map.set(1, {27, 15}, 24);
+    TestGame game(p);
+    game.expect("!Main::$map->passable(27, 14) && !Main::$map->passable(27, 15)");
+    auto walk = [&](QString key) {
+        game.tick(key);
+        for (int i = 0; i < 8; ++i)
+            game.tick();
+        return game.tick();
+    };
+    const auto frame = walk("right");
+    game.expect("Main::$player->x === 9 && Main::$player->y === 2");
+    walk("down");
+    game.expect("Main::$player->y === 3");
+    walk("down");
+    game.expect("Main::$player->y === 3 && Main::$party->steps === 2");
+
+    auto render = [](const Project &project, const Frame &commands) {
+        QImage image(640, 480, QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&image);
+        drawFrame(painter, project, Tiles(project), commands);
+        painter.end();
+        return image;
+    };
+    const auto picture = render(p, frame);
+    if (!out.isEmpty())
+        CHECK(picture.save(out + "/behind-tree.png"));
+    const auto area = QRect(9 * Tile, 2 * Tile, Tile, Tile);
+    p.aboveCharacters.remove(36);
+    const auto inFront = render(p, frame);
+    CHECK(picture.copy(area) != inFront.copy(area));
+    QImage expected = inFront;
+    QPainter painter(&expected);
+    Tiles(p).drawTile(painter, {9, 2}, 36, Tile);
+    painter.end();
+    CHECK(picture == expected);
+
+    // A translucent imported tile must be drawn exactly once, between the sprite and the HUD.
+    QImage sheet(Columns * Tile, Tile, QImage::Format_ARGB32_Premultiplied);
+    sheet.fill(QColor(200, 0, 0, 128));
+    CHECK(p.addSheet("Veil", sheet));
+    p.aboveCharacters.insert(Builtins);
+    p.maps[1].set(2, {9, 2}, Builtins);
+    Frame overlay;
+    overlay.draws = {QJsonArray{"map", 1, 7, 8}, QJsonArray{"sprite", 1, 281, 56, 32, 0, 0},
+                     QJsonArray{"rect", 281, 56, 8, 8, "#00ff00", 255, 0, ""}};
+    const auto covered = render(p, overlay);
+    p.maps[1].set(2, {9, 2}, 0);
+    auto plain = render(p, overlay);
+    QPainter cover(&plain);
+    cover.fillRect(281, 56, 32, 32, QColor(200, 0, 0, 128));
+    cover.fillRect(281, 56, 8, 8, Qt::green);
+    cover.end();
+    CHECK(covered == plain);
+}
 void gameplay() {
     TestGame run(Project::sample());
     run.expect("Main::$player->x == 12 && Main::$player->y == 12");
@@ -528,6 +623,42 @@ void gui() {
     dialog("Database", "database");
     trigger("Database…");
     CHECK(dialogSeen);
+    bool tilesOk = false;
+    QTimer::singleShot(60, &ed, [&] {
+        auto *w = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!w)
+            return;
+        auto *grid = w->findChild<QWidget *>("tileRulesGrid");
+        auto *passage = w->findChild<QComboBox *>("tilePassage");
+        auto *order = w->findChild<QComboBox *>("tileOrder");
+        auto *behind = w->findChild<QPushButton *>("walkBehind");
+        auto *base = w->findChild<QPushButton *>("solidBase");
+        if (!grid || !grid->isVisible() || !passage || !order || !behind || !base) {
+            w->reject();
+            return;
+        }
+        tilesOk = passage->currentIndex() == Block && order->currentIndex() == 0;
+        QTest::mousePress(grid, Qt::LeftButton, {}, Tiles::source(32).center());
+        QTest::mouseMove(grid, Tiles::source(41).center());
+        QTest::mouseRelease(grid, Qt::LeftButton, {}, Tiles::source(41).center());
+        base->click();
+        tilesOk &= passage->currentIndex() == Block && order->currentIndex() == 0;
+        behind->click();
+        tilesOk &= passage->currentIndex() == Inherit && order->currentIndex() == 1;
+        capture(w, "tile-settings");
+        base->click();
+        order->setCurrentIndex(1);
+        w->accept();
+    });
+    const auto trunk = Tiles::source(48).center();
+    QContextMenuEvent rules(QContextMenuEvent::Mouse, trunk, palette->mapToGlobal(trunk));
+    QApplication::sendEvent(palette, &rules);
+    CHECK(tilesOk);
+    for (int id : {32, 33, 40, 41})
+        CHECK(ed.document().passage[id] == Block && ed.document().aboveCharacters.contains(id));
+    CHECK(ed.document().passage[34] == Inherit && !ed.document().aboveCharacters.contains(48));
+    trigger("Undo");
+    CHECK(ed.document().passage[32] == Inherit && ed.document().aboveCharacters.contains(32));
     dialog("Material Manager", "materials");
     trigger("Material Manager…");
     CHECK(dialogSeen);
@@ -728,6 +859,7 @@ int main(int argc, char **argv) {
     try {
         drawing();
         storage();
+        trees();
         gameplay();
         scripting();
         behaviours();

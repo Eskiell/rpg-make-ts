@@ -13,7 +13,7 @@ constexpr auto ProjectFormat = "RPG Make PHP 1";
 constexpr auto ScriptLanguage = "php";
 constexpr int FileLimit = 96 * 1024 * 1024;
 QJsonObject encode(const Project &p, bool dataOnly = false) {
-    QJsonArray maps, items, enemies, sheets, passage, scripts;
+    QJsonArray maps, items, enemies, sheets, passage, aboveCharacters, scripts;
     if (!dataOnly)
         for (const auto &script : p.scripts)
             scripts.append(
@@ -30,8 +30,11 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
                 return {};
             sheets.append(QJsonArray{s.name, QString::fromLatin1(png.data().toBase64())});
         }
-    for (int value : p.passage)
-        passage.append(value);
+    for (int id = 0; id < p.passage.size(); ++id) {
+        passage.append(p.passage[id]);
+        if (p.aboveCharacters.contains(id))
+            aboveCharacters.append(id);
+    }
     for (auto it = p.maps.cbegin(); it != p.maps.cend(); ++it) {
         const auto &m = it.value();
         QJsonArray layers, events;
@@ -82,6 +85,7 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
             {"enemies", enemies},
             {"sheets", sheets},
             {"passage", passage},
+            {"aboveCharacters", aboveCharacters},
             {"maps", maps},
             {"start", QJsonArray{p.startMap, p.start.x(), p.start.y()}}};
 }
@@ -147,6 +151,23 @@ Project decode(const QJsonObject &o) {
     check(passage.size() == p.passage.size());
     for (int i = 0; i < passage.size(); ++i)
         p.passage[i] = number(passage.at(i), 0, 2);
+    if (o.contains("aboveCharacters")) {
+        p.aboveCharacters.clear();
+        for (const auto &value : list(o["aboveCharacters"]))
+            p.aboveCharacters.insert(number(value, 1, p.passage.size() - 1));
+    } else {
+        // Older projects blocked all six cells. Only change trees with that original pattern.
+        for (int left = TreeTop; left < TreeTop + Columns; left += 2) {
+            bool original = true;
+            for (int row = 0; row < 3; ++row)
+                for (int x = 0; x < 2; ++x)
+                    original &= p.passage[left + row * Columns + x] == Block;
+            if (original)
+                for (int row = 0; row < 2; ++row)
+                    for (int x = 0; x < 2; ++x)
+                        p.passage[left + row * Columns + x] = Inherit;
+        }
+    }
     p.maps.clear();
     auto maps = list(o["maps"]);
     check(!maps.empty() && maps.size() <= MaxMaps);

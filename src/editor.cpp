@@ -215,11 +215,7 @@ void Editor::createActions() {
     }
     auto *utilities = menuBar()->addMenu("&Tools");
     bar->addSeparator();
-    action(utilities, "Database…", "db", Qt::Key_F9, [this] {
-        Project p = project;
-        if (databaseDialog(this, p, tiles))
-            commit(p, active, "Database");
-    });
+    action(utilities, "Database…", "db", Qt::Key_F9, [this] { openDatabase(); });
     action(utilities, "Material Manager…", "resources", Qt::Key_F10, [this] {
         Project p = project;
         if (resourcesDialog(this, p))
@@ -248,7 +244,8 @@ void Editor::createActions() {
             "a house or tree to select the whole object. The top-left tile erases.\n\n"
             "F5, F6, F7   Edit layers\nF8   Edit events. Double-click a cell or right-click for a starting "
             "position.\n"
-            "F9   Edit the database and passage settings\nF10   Manage PNG tilesets\nF11   Edit PHP "
+            "F9   Edit passage and draw order in Tilesets. Right-click a palette tile for quick access.\n"
+            "F10   Manage PNG tilesets\nF11   Edit PHP "
             "scripts\nF12   Playtest\n\n"
             "Right-click the map tree to add a map. Double-click a map to resize or rename it.\n\n"
             "Play with arrow keys, Space or Enter to interact, I for inventory and Esc to return.");
@@ -499,6 +496,11 @@ bool Editor::open(const QString &path) {
     }
     load(std::move(*result), path);
     return true;
+}
+void Editor::openDatabase(QRect tilesetSelection) {
+    Project p = project;
+    if (databaseDialog(this, p, tiles, tilesetSelection))
+        commit(p, active, "Database");
 }
 void Editor::openScripts() {
     editScripts(this, project, [this](QList<Script> scripts) {

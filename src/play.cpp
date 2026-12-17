@@ -27,29 +27,39 @@ void drawText(QPainter &p, const QJsonArray &row) {
     auto h = align == "left" ? Qt::AlignLeft : align == "right" ? Qt::AlignRight : Qt::AlignHCenter;
     p.drawText(rect, h | Qt::AlignVCenter, text);
 }
+void drawSprite(QPainter &p, const QJsonArray &row) {
+    int size = number(row.at(4), 1, 2048);
+    p.drawImage(QRect(number(row.at(2)), number(row.at(3)), size, size),
+                sprite(number(row.at(1), 0, 6), number(row.at(5), 0, 3), number(row.at(6), 0, 2)));
+}
 } // namespace
 void drawFrame(QPainter &p, const Project &project, const Tiles &tiles, const Frame &frame) {
     const auto viewport = p.viewport().size();
     p.fillRect(QRect({}, viewport), QColor("#14172b"));
-    for (auto value : frame.draws) {
-        auto row = value.toArray();
+    for (int i = 0; i < frame.draws.size(); ++i) {
+        auto row = frame.draws.at(i).toArray();
         auto type = row.at(0).toString();
         if (type == "map") {
             auto it = project.maps.constFind(row.at(1).toInt());
             if (it == project.maps.cend())
                 continue;
             const QPoint origin(number(row.at(2)), number(row.at(3)));
-            p.save();
-            p.translate(-origin);
-            tiles.draw(p, it.value(),
-                       QRect(origin.x() / Tile, origin.y() / Tile, viewport.width() / Tile + 2,
-                             viewport.height() / Tile + 2),
-                       Tile);
-            p.restore();
+            auto drawMap = [&](Tiles::Pass pass) {
+                p.save();
+                p.translate(-origin);
+                tiles.draw(p, it.value(),
+                           QRect(origin.x() / Tile, origin.y() / Tile, viewport.width() / Tile + 2,
+                                 viewport.height() / Tile + 2),
+                           Tile, -1, false, pass);
+                p.restore();
+            };
+            drawMap(Tiles::Pass::Below);
+            // Existing PHP projects emit map characters as consecutive sprites before any UI.
+            while (i + 1 < frame.draws.size() && frame.draws.at(i + 1).toArray().at(0) == "sprite")
+                drawSprite(p, frame.draws.at(++i).toArray());
+            drawMap(Tiles::Pass::Above);
         } else if (type == "sprite") {
-            int size = number(row.at(4), 1, 2048);
-            p.drawImage(QRect(number(row.at(2)), number(row.at(3)), size, size),
-                        sprite(number(row.at(1), 0, 6), number(row.at(5), 0, 3), number(row.at(6), 0, 2)));
+            drawSprite(p, row);
         } else if (type == "rect") {
             QColor fill(row.at(5).toString());
             fill.setAlpha(number(row.at(6), 0, 255));
