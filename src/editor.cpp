@@ -247,7 +247,8 @@ void Editor::createActions() {
             "F9   Edit passage and draw order in Tilesets. Right-click a palette tile for quick access.\n"
             "F10   Manage PNG tilesets\nF11   Edit PHP "
             "scripts\nF12   Playtest\n\n"
-            "Right-click the map tree to add a map. Double-click a map to resize or rename it.\n\n"
+            "Right-click the map tree to add a map. Double-click a map to change its size, fog, "
+            "particles or entry transition.\n\n"
             "Play with arrow keys, Space or Enter to interact, I for inventory and Esc to return.");
     });
     action(help, "About RPG Make PHP", "", {}, [this] {
@@ -398,7 +399,12 @@ void Editor::mapDialog(int id, int parent) {
         m.parent = parent;
     QDialog dlg(this);
     dlg.setWindowTitle(id ? "Map Properties" : "New Map");
-    auto *layout = new QFormLayout(&dlg);
+    auto *outer = new QVBoxLayout(&dlg);
+    auto *body = new QHBoxLayout;
+    outer->addLayout(body);
+    auto *layout = new QFormLayout;
+    layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    body->addLayout(layout);
     QLineEdit name(m.name);
     QComboBox parents;
     parents.addItem(project.title, 0);
@@ -417,12 +423,16 @@ void Editor::mapDialog(int id, int parent) {
     h.setValue(m.size.height());
     layout->addRow("Name", &name);
     layout->addRow("Parent", &parents);
-    layout->addRow("Width", &w);
-    layout->addRow("Height", &h);
+    auto *dimensions = new QHBoxLayout;
+    dimensions->addWidget(&w);
+    dimensions->addWidget(new QLabel("×"));
+    dimensions->addWidget(&h);
+    layout->addRow("Map size", dimensions);
+    addMapEffects(layout, body, m, tiles, project, key);
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(&buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    layout->addWidget(&buttons);
+    outer->addWidget(&buttons);
     while (dlg.exec() == QDialog::Accepted) {
         QSize size(w.value(), h.value());
         if (name.text().trimmed().isEmpty() || project.references(key, size)) {

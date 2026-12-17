@@ -39,12 +39,25 @@ struct Stamp {
     int height() const { return int(cells.size()) / width; }
     int tile(int x, int y) const { return cells[(y % height()) * width + x % width]; }
 };
+struct MapEffects {
+    static constexpr int MaxParticles = 500, MaxTextureSize = 2048;
+    static inline const QStringList Presets{"none", "rain", "snow", "fireflies", "embers", "leaves"};
+    static inline const QStringList Transitions{"instant", "fade", "white", "crossfade", "wipe", "iris"};
+    QImage fogTexture;
+    int fogOpacity = 0, fogZoom = 100, fogX = 12, fogY = 0;
+    QString particles = "none";
+    int count = 90, wind = 0, speed = 100;
+    QString transition = "instant";
+    int duration = 600;
+    bool operator==(const MapEffects &) const = default;
+};
 struct Map {
     QString name;
     int parent = 0;
     QSize size;
     std::array<Plane, 3> layers;
     QMap<int, Event> events;
+    MapEffects effects;
     explicit Map(QString title = "Map", QSize dimensions = {20, 15}, int ground = 1);
     QRect bounds() const { return {{0, 0}, size}; }
     int key(QPoint p) const { return p.y() * size.width() + p.x(); }
@@ -95,6 +108,7 @@ struct Project {
     static Project sample();
 };
 bool packageGame(const Project &project, const QString &folder, QString &error);
+QImage readFogTexture(QIODevice &input);
 bool saveProject(const Project &project, const QString &path, QString &error);
 std::optional<Project> loadProject(const QString &path, QString &error);
 } // namespace rpg

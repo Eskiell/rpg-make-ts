@@ -17,6 +17,29 @@ The map workflow follows the [RPG Maker XP mapping manual](https://www.rpg-maker
 - To adjust either rule independently, use **Passage** and **Draw order**. The highest layer with an explicit passage setting controls movement. The blue arrow marks tiles drawn above characters. The preview shows the drawing order. Press **OK** and then **F12** to try walking through the map.
 - **File → Export Map as PNG** renders the three tile layers at full size without the grid, events or start marker.
 
+## Add fog, particles and transitions
+
+Double-click a map in the tree or press **Space** to open **Map Properties**. Each map has its own settings. The animated preview does not run project scripts. Press **OK** and then **F12** to try them in the game.
+
+- **Fog** starts at zero opacity. Raise it to see moving mist. Adjust the zoom and X/Y drift in pixels per second. **Load PNG…** embeds a repeating texture up to 2048 × 2048 pixels. Use a seamless image with transparency. **Use mist** restores the built-in texture.
+- **Particles** offers rain, snow, fireflies, embers and leaves. Adjust the count, horizontal wind and speed. Fog and particles draw over map characters and tree canopies, under windows and dialogue.
+- **Map entry transition** belongs to the destination. Choose Instant, Fade to black, Fade to white, Crossfade, Wipe or Iris. Set the duration from 100 to 5000 ms and click **Preview**. The player pauses game logic during the transition. Moving within the same map does not trigger it.
+
+New projects also support these PHP calls in a **Script** event. Fog and particle changes last for the current session and stay with that map on return visits.
+
+```php
+Main::$map->setFog(45, 12, -3, 120);
+Main::$map->setParticles('fireflies', 80, 5, 100);
+```
+
+Use `setFog(0)` and `setParticles('none')` to clear the effects. The optional fourth and fifth arguments to `transfer` override the transition for one trip. Valid names are `instant`, `fade`, `white`, `crossfade`, `wipe` and `iris`.
+
+```php
+Main::$player->transfer(2, 9, 11, 'iris', 800);
+```
+
+Existing projects open with effects off and instant transitions. They can use the editor settings without replacing their scripts. To use the new PHP calls in an older project, merge the changes to **Game_Map**, **Game_Player** and **Graphics** in F11. Export again to include the updated player.
+
 ## Build an encounter
 
 1. Press F8, right-click a walkable cell and choose **Set Starting Position**. Double-click a different cell to add an event.
