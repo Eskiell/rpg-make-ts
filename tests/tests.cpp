@@ -1,0 +1,741 @@
+#include "editor.h"
+#include "play.h"
+#include "scripts.h"
+#include <QtTest/QTest>
+#include <QtWidgets>
+#include <iostream>
+#include <stdexcept>
+using namespace rpg;
+
+namespace {
+#define CHECK(...)                                                                                           \
+    do {                                                                                                     \
+        if (!(__VA_ARGS__))                                                                                  \
+            throw std::runtime_error("Failed at line " + std::to_string(__LINE__) + " => " #__VA_ARGS__);    \
+    } while (false)
+void drawing() {
+    Map m("Test", {8, 7});
+    m.paint(0, Tool::Pencil, {1, 1}, {6, 1}, {1, {2}});
+    for (int x = 1; x < 7; ++x)
+        CHECK(m.tile(0, {x, 1}) == 2);
+    m.paint(1, Tool::Rectangle, {4, 4}, {1, 1}, {2, {7, 8, 9, 10}});
+    CHECK(m.tile(1, {2, 1}) == 8);
+    CHECK(m.tile(1, {4, 4}) == 10);
+    CHECK(m.sample(1, QRect(1, 1, 2, 2)).cells == Plane({7, 8, 9, 10}));
+    m.paint(0, Tool::Rectangle, {3, 0}, {3, 6}, {1, {4}});
+    m.paint(0, Tool::Fill, {2, 2}, {2, 2}, {1, {5}});
+    CHECK(m.tile(0, {1, 0}) == 5 && m.tile(0, {4, 2}) == 1 && m.tile(0, {2, 1}) == 2);
+    m.paint(0, Tool::Fill, {2, 2}, {2, 2}, {2, {5, 6}});
+    CHECK(m.tile(0, {1, 0}) == 6 && m.tile(0, {2, 0}) == 5);
+    m.paint(2, Tool::Ellipse, {1, 1}, {5, 5}, {1, {6}});
+    CHECK(m.tile(2, {1, 1}) == 0 && m.tile(2, {3, 3}) == 6);
+    m.paint(2, Tool::Eraser, {3, 3}, {3, 3}, {});
+    CHECK(m.tile(2, {3, 3}) == 0);
+    m.events[m.key({2, 2})].name = "Chest";
+    m.resize({11, 8});
+    CHECK(m.events[m.key({2, 2})].name == "Chest" && m.tile(1, {4, 4}) == 10);
+    m.resize({2, 2});
+    CHECK(m.events.isEmpty());
+}
+void storage() {
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    auto path = dir.filePath("sample.rpgw");
+    auto project = Project::sample();
+    QString error;
+    CHECK(!project.addSheet("Wrong", QImage(240, 32, QImage::Format_RGB32)));
+    CHECK(project.addSheet("Imported", villageTiles()));
+    project.maps[1].set(0, {1, 2}, Builtins + 1);
+    project.title = "The Sky — 星";
+    CHECK(saveProject(project, path, error));
+    auto loaded = loadProject(path, error);
+    CHECK(loaded && loaded->title == project.title && loaded->scripts == project.scripts);
+    CHECK(loaded->maps == project.maps && loaded->passage == project.passage);
+    CHECK(loaded->sheets.size() == 1 &&
+          loaded->sheets[0].image.pixel(45, 16) == villageTiles().pixel(45, 16));
+    CHECK(project.references(2) && !project.references(2, {20, 15}));
+    CHECK(project.references(2, {5, 5}));
+    auto folder = dir.filePath("My Game");
+    CHECK(packageGame(project, folder, error));
+    CHECK(!packageGame(project, folder, error));
+    auto exported = loadProject(folder + "/Game.rpgw", error);
+    CHECK(exported && exported->maps == project.maps && exported->scripts == project.scripts);
+    QFile saved(path);
+    CHECK(saved.open(QIODevice::ReadOnly));
+    const auto json = QJsonDocument::fromJson(saved.readAll()).object();
+    saved.close();
+    CHECK(json["format"] == "RPG Make PHP 1" && json["language"] == "php");
+    auto rejectProject = [&](QJsonObject invalid) {
+        CHECK(saved.open(QIODevice::WriteOnly));
+        auto bytes = QJsonDocument(invalid).toJson();
+        CHECK(saved.write(bytes) == bytes.size());
+        saved.close();
+        CHECK(!loadProject(path, error));
+    };
+    for (const auto &key : {"format", "language", "scripts"}) {
+        auto incomplete = json;
+        incomplete.remove(key);
+        rejectProject(incomplete);
+        auto unsupported = json;
+        unsupported[key] = "unsupported";
+        rejectProject(unsupported);
+    }
+#ifdef Q_OS_MACOS
+    CHECK(QFileInfo(folder + "/RPGPlayer.app/Contents/MacOS/RPGPlayer").isExecutable());
+#endif
+    project.maps[2].parent = 2;
+    CHECK(saveProject(project, path, error) && !loadProject(path, error));
+    project.maps[2].parent = 1;
+    project.maps[1].set(0, {1, 2}, 65000);
+    CHECK(saveProject(project, path, error) && !loadProject(path, error));
+    QFile invalid(path);
+    CHECK(invalid.open(QIODevice::WriteOnly));
+    invalid.write("{ incomplete");
+    invalid.close();
+    CHECK(!loadProject(path, error));
+}
+void requirePhp(const ScriptError &error) {
+    if (error)
+        throw std::runtime_error(QString("PHP section %1, line %2: %3")
+                                     .arg(error.section)
+                                     .arg(error.line)
+                                     .arg(error.message)
+                                     .toStdString());
+}
+struct TestGame {
+    PhpSession php;
+    explicit TestGame(const Project &p) { requirePhp(php.start(p)); }
+    void execute(const QString &code) { requirePhp(php.run({"Test", code}, -1)); }
+    void expect(const QString &condition) {
+        execute("if (!(" + condition + ")) throw new Exception('Failed assertion " + condition + "');");
+    }
+    Frame tick(const QString &key = {}) {
+        Frame frame;
+        requirePhp(php.frame(frame, key.isEmpty() ? QStringList() : QStringList{key}));
+        return frame;
+    }
+    bool shows(const QString &key, const QByteArray &text) {
+        return QJsonDocument(tick(key).draws).toJson().contains(text);
+    }
+};
+void gameplay() {
+    TestGame run(Project::sample());
+    run.expect("Main::$player->x == 12 && Main::$player->y == 12");
+    run.expect("!Main::$map->passable(23, 7) && Main::$map->passable(23, 11)");
+    run.tick("up");
+    for (int i = 0; i < 9; ++i)
+        run.tick();
+    run.tick("right");
+    run.expect("Main::$player->x == 13 && Main::$player->y == 11 && Main::$party->steps == 2");
+    CHECK(run.shows("return", "The lanterns"));
+    CHECK(run.shows("return", "If you need to rest"));
+    run.tick("return");
+    run.expect("!Main::$message->visible()");
+    CHECK(run.shows("return", "Welcome back, Rowan!"));
+    run.tick("return");
+    run.tick("return");
+    run.execute("Main::$player->moveTo(6, 8);");
+    run.tick("up");
+    run.expect("Main::$map->mapId == 2 && Main::$player->x == 9 && Main::$player->y == 11");
+    run.tick("down");
+    run.expect("Main::$map->mapId == 1 && Main::$player->x == 6 && Main::$player->y == 8");
+    run.execute("Main::$player->moveTo(9, 11);");
+    run.tick("up");
+    CHECK(run.shows("return", "Received Elixir"));
+    run.expect("Main::$party->itemNumber(2) == 1 && !Main::$map->eventAt(9, 10)");
+    run.tick("return");
+    run.execute("Main::$player->moveTo(34, 11);");
+    run.tick("right");
+    run.expect("Main::$map->mapId == 3 && Main::$player->x == 1 && Main::$player->y == 9");
+    run.expect("!Main::$map->eventAt(17, 9)");
+    run.execute("Main::$player->moveTo(8, 9);");
+    CHECK(run.shows("right", "Forest slime"));
+    run.expect("Main::$scene instanceof Scene_Battle && Main::$scene->enemy->hp == 32");
+    run.tick("return");
+    run.expect("Main::$scene->enemy->hp == 20 && Main::$player->actor()->hp == 45");
+    CHECK(run.shows("i", "Inventory"));
+    run.tick("down");
+    run.tick("return");
+    run.expect("Main::$party->itemNumber(2) == 0 && Main::$player->actor()->hp == 45");
+    run.tick("return");
+    CHECK(run.shows("return", "Received 12 gold"));
+    run.expect("Main::$party->gold == 12 && Main::$scene instanceof Scene_Map && !Main::$switches->get(1)");
+    run.tick("return");
+    run.expect("Main::$map->eventAt(17, 9) && !Main::$map->eventAt(9, 9)");
+    run.execute("Main::$player->moveTo(1, 9);");
+    run.tick("left");
+    run.expect("Main::$map->mapId == 1 && Main::$player->x == 34 && Main::$player->y == 11");
+    run.execute("Main::$player->actor()->hp = 0;");
+    CHECK(run.shows("", "Game Over"));
+    CHECK(run.tick("return").finished);
+}
+void scripting() {
+    auto p = Project::sample();
+    CHECK(!checkScripts(p.scripts));
+    p.scripts.append(Script{"Disabled", "function bad syntax !!!", false});
+    p.scripts.append(Script{"Test", R"php(<?php
+echo "Test output must not corrupt the host protocol";
+Main::$party->gainGold(42);
+Main::$switches->set(3, true);
+Main::$player->actor()->changeHp(-12);
+$name = Main::$player->actor()->name;
+$map = Main::$map->mapId;
+$gold = Main::$party->gold;
+message("Hero $name at $map has $gold gold");
+Main::$party->gainItem(2);
+Main::$player->transfer(2, 9, 11);
+battle(1);
+)php"});
+    CHECK(!checkScripts(p.scripts));
+    TestGame game(p);
+    game.expect("PHP_VERSION_ID >= 80300 && Main::$party->gold == 42 && Main::$switches->get(3) && "
+                "Main::$player->actor()->hp == 38");
+    CHECK(game.shows("", "Hero Rowan at 1 has 42 gold"));
+    game.tick("return");
+    game.expect("Main::$party->itemNumber(2) == 1 && Main::$map->mapId == 2 && Main::$scene->enemy->id == 1");
+    p.scripts = {{"Broken", "$x = 1;\n$y = );"}};
+    auto error = checkScripts(p.scripts);
+    CHECK(error && error.section == 0 && error.line == 2 && error.message.contains("Parse error"));
+    p.scripts = {{"Helper", "function badMethod() {\n  throw new Exception('oops');\n}"},
+                 {"Start", "badMethod();"}};
+    PhpSession runtime;
+    error = runtime.start(p);
+    CHECK(error && error.section == 0 && error.line == 2);
+    p.scripts = {{"Loop", "while (true) {}"}};
+    CHECK(!checkScripts(p.scripts));
+    PhpSession timed;
+    CHECK(timed.start(p).message.contains("time limit"));
+    p.scripts.clear();
+    TestGame empty(p);
+    Frame f;
+    CHECK(empty.php.frame(f).message.contains("Main"));
+    p.scripts = {{"Custom", R"php(class Main {
+  public static function frame(array $pressed, array $held): ?array {
+    if (in_array('esc', $held)) return null;
+    if (!$pressed) throw new Exception('custom frame error');
+    return [['text', 0, 0, 640, 40, $pressed[0], 15, 'center', '#ffffff']];
+  }
+})php"}};
+    TestGame custom(p);
+    CHECK(custom.shows("test-key", "test-key"));
+    requirePhp(custom.php.frame(f, {}, {"esc"}));
+    CHECK(f.finished);
+    error = custom.php.frame(f);
+    CHECK(error && error.section == 0 && error.line == 4);
+    p = Project::sample();
+    p.maps[1].events[p.maps[1].key({14, 11})].commands[0].text =
+        "$n = 1;\nthrow new Exception('event error');";
+    TestGame brokenEvent(p);
+    brokenEvent.execute("Main::$player->moveTo(13,11);");
+    brokenEvent.tick("right");
+    error = brokenEvent.php.frame(f, {"return"});
+    CHECK(error && error.origin.startsWith("Event ") && error.line == 2);
+}
+void behaviours() {
+    auto p = Project::sample();
+    CHECK(p.scripts.first().name == "Behaviour" && p.scripts.last().name == "Main");
+    CHECK(p.scripts[1].name == "Regeneration" && !p.scripts[1].enabled);
+    p.scripts.insert(p.scripts.size() - 1, Script{"Probe", R"php(<?php
+class Probe extends Behaviour {
+    public static array $log = [];
+    public function __construct(private string $id) { parent::__construct(); }
+    public function start() {
+        Main::$player->actor();
+        self::$log[] = "start$this->id";
+    }
+    public function onEnable() { self::$log[] = "enable$this->id"; }
+    public function update() { self::$log[] = "update$this->id"; }
+    public function lateUpdate() { self::$log[] = "late$this->id"; }
+    public function draw() { self::$log[] = "draw$this->id"; }
+    public function onDisable() { self::$log[] = "disable$this->id"; }
+    public function destroy() { self::$log[] = "destroy$this->id"; }
+}
+$a = new Probe('A');
+new Probe('B');
+$a->disable();
+)php"});
+    TestGame game(p);
+    game.expect(R"(!class_exists("Regeneration") && !$a->isEnabled())");
+    auto log = [&](QString expected) {
+        game.expect("Probe::$log === [" + expected + "]");
+        game.execute("Probe::$log = [];");
+    };
+    log("");
+    game.tick();
+    log(R"("startB","enableB","updateB","lateB","drawB")");
+    game.execute("$a->enable();");
+    game.tick("i");
+    log(R"("startA","enableA","updateA","updateB","lateA","lateB","drawA","drawB")");
+    game.execute("$a->disable(); $a->disable(); $a->enable();");
+    game.tick("esc");
+    log(R"("disableA","enableA","updateA","updateB","lateA","lateB","drawA","drawB")");
+    game.execute("$a->remove(); $a->remove(); $a->enable();");
+    game.expect("!$a->isEnabled()");
+    game.tick();
+    log(R"("disableA","destroyA","updateB","lateB","drawB")");
+    CHECK(game.tick("esc").finished);
+    log(R"("disableB","destroyB")");
+
+    // A new instance must wait for the next frame. Removed instances skip all remaining hooks.
+    game.execute(R"php(
+new class extends Behaviour {
+    public function update() {
+        global $target;
+        $target->remove();
+        new Probe('D');
+        $this->remove();
+    }
+    public function lateUpdate() { throw new Exception('Removed object updated'); }
+    public function draw() { throw new Exception('Removed object drawn'); }
+};
+$target = new Probe('C');
+Main::start();
+)php");
+    game.tick();
+    log(R"("startC","enableC","disableC","destroyC")");
+    game.tick();
+    log(R"("startD","enableD","updateD","lateD","drawD")");
+
+    p.scripts[1].enabled = true;
+    p.scripts.removeAt(p.scripts.size() - 2);
+    TestGame healing(p);
+    healing.execute("Main::$player->actor()->changeHp(-20);");
+    for (int i = 0; i < 59; ++i)
+        healing.tick();
+    healing.expect("Main::$player->actor()->hp === 30");
+    CHECK(healing.shows("", "Regen +5 HP"));
+    healing.expect("Main::$player->actor()->hp === 35");
+    healing.execute("Main::$player->actor()->hp = 0;");
+    CHECK(!healing.shows("", "Regen +5 HP"));
+    healing.expect("Main::$player->actor()->dead() && Main::$scene instanceof Scene_Gameover");
+
+    p.scripts.append(Script{"Broken hook", R"php(new class extends Behaviour {
+    public function lateUpdate(): void {
+        throw new Exception('late error');
+    }
+};)php"});
+    TestGame broken(p);
+    Frame f;
+    auto error = broken.php.frame(f);
+    CHECK(error && error.section == p.scripts.size() - 1 && error.line == 3 &&
+          error.message.contains("late error"));
+}
+void definitions() {
+    QList<Script> scripts{{"Rules", R"php(<?php
+// 😃 function visit() {}
+class Starter {
+    public function visit(): void {}
+    public function build(): Child { return new Child(); }
+}
+class Child extends Starter {
+    public function visit(): void { parent::visit(); }
+    public function test(): void { $this->visit(); self::test(); }
+}
+function visit() {}
+throw new Exception('Indexing must never execute the draft.');
+)php"},
+                          {"Calls", R"php(/* visit() */ echo "visit()";
+visit();
+$unit = new Starter();
+$unit->visit();
+$unit->build()->visit();
+function test(Child $child) { $child?->visit(); }
+$unknown->visit();
+missing();
+// An incomplete draft should still be navigable.
+function pending(
+)php"}};
+    DefinitionIndex index;
+    CHECK(index.build(scripts));
+    auto resolve = [&](int section, QString prefix, QString expected) {
+        int ref = scripts[section].source.indexOf(prefix);
+        CHECK(ref >= 0);
+        const auto link = index.at(section, ref + prefix.size() - 1);
+        CHECK(link.targets.size() == 1);
+        const auto &target = link.targets.first();
+        CHECK(target.section == 0 && target.label == expected);
+        CHECK(scripts[0].source.mid(target.start, target.length) ==
+              scripts[section].source.mid(link.start, link.length));
+    };
+    resolve(0, "parent::visit", "Starter::visit()");
+    resolve(0, "$this->visit", "Child::visit()");
+    resolve(0, "self::test", "Child::test()");
+    resolve(1, "\nvisit", "visit()");
+    resolve(1, "new Starter", "Starter");
+    resolve(1, "$unit->visit", "Starter::visit()");
+    resolve(1, "->build()->visit", "Child::visit()");
+    resolve(1, "$child?->visit", "Child::visit()");
+    CHECK(index.at(1, scripts[1].source.indexOf("$unknown->visit") + 10).targets.size() == 2);
+    CHECK(index.at(1, scripts[1].source.indexOf("missing")).targets.isEmpty());
+    CHECK(index.at(1, scripts[1].source.indexOf("visit")).targets.isEmpty());
+    CHECK(index.at(1, scripts[1].source.indexOf("\"visit") + 1).targets.isEmpty());
+    CHECK(index.at(0, scripts[0].source.indexOf("visit")).targets.isEmpty());
+
+    scripts[0].source.prepend("\n\n");
+    CHECK(index.build(scripts));
+    resolve(1, "new Starter", "Starter");
+    scripts.removeFirst();
+    CHECK(index.build(scripts));
+    CHECK(index.at(0, scripts[0].source.indexOf("Starter")).targets.isEmpty());
+}
+void capture(QWidget *w, const char *name) {
+    auto out = qEnvironmentVariable("RPG_PREVIEWS");
+    if (!out.isEmpty()) {
+        auto pix = w->grab();
+        CHECK(pix.save(out + "/" + name + ".png"));
+    }
+}
+bool navigate(QDialog *dialog, QListWidget *sections, QStackedWidget *pages) {
+    auto *back = dialog->findChild<QPushButton *>("definitionBack");
+    if (!back || back->isEnabled())
+        return false;
+    auto edit = [&] { return static_cast<QPlainTextEdit *>(pages->currentWidget()); };
+    auto open = [&](QString name) {
+        auto matches = sections->findItems(name, Qt::MatchExactly);
+        if (!matches.isEmpty())
+            sections->setCurrentItem(matches.first());
+        return !matches.isEmpty();
+    };
+    auto click = [&](QString prefix) {
+        auto *source = edit();
+        auto cursor = source->document()->find(prefix);
+        if (cursor.isNull())
+            return false;
+        cursor.setPosition(cursor.selectionEnd() - 1);
+        source->setTextCursor(cursor);
+        source->centerCursor();
+        auto point = source->cursorRect(cursor).center() + QPoint(3, 0);
+        auto *view = source->viewport();
+        QMouseEvent hover(QEvent::MouseMove, point, view->mapToGlobal(point), Qt::NoButton, Qt::NoButton,
+                          Qt::ControlModifier);
+        QApplication::sendEvent(view, &hover);
+        if (view->cursor().shape() != Qt::PointingHandCursor)
+            return false;
+        QTest::mouseClick(view, Qt::LeftButton, Qt::ControlModifier, point);
+        return true;
+    };
+    if (!open("Main") || !click("self::$player->update") ||
+        sections->currentItem()->text() != "Game_Character" ||
+        edit()->textCursor().selectedText() != "update" || !back->isEnabled())
+        return false;
+    capture(dialog, "definition");
+    back->click();
+    if (sections->currentItem()->text() != "Main" || back->isEnabled() ||
+        !edit()->textCursor().block().text().contains("self::$player->update"))
+        return false;
+    auto caret = edit()->document()->find("Graphics::update");
+    caret.clearSelection();
+    edit()->setTextCursor(caret);
+    QTest::keyClick(edit(), Qt::Key_B, Qt::ControlModifier);
+    if (sections->currentItem()->text() != "Graphics" || edit()->textCursor().selectedText() != "update")
+        return false;
+    QTest::keyClick(edit(), Qt::Key_BracketLeft, Qt::ControlModifier);
+    if (sections->currentItem()->text() != "Main" || back->isEnabled())
+        return false;
+    if (!click("self::$scene?->update"))
+        return false;
+    auto *menu = dialog->findChild<QMenu *>("phpDefinitions");
+    if (!menu)
+        return false;
+    capture(menu, "definition-options");
+    QAction *battle = nullptr;
+    for (auto *action : menu->actions())
+        if (action->text().startsWith("Scene_Battle::update"))
+            battle = action;
+    if (battle)
+        battle->trigger();
+    menu->close();
+    if (!battle || sections->currentItem()->text() != "Scene_Battle")
+        return false;
+    back->click();
+    auto *main = edit();
+    const auto original = main->toPlainText();
+    main->appendPlainText("draftOnly();\nfunction draftOnly() {}");
+    if (!click("draftOnly") || !edit()->textCursor().block().text().startsWith("function draftOnly"))
+        return false;
+    back->click();
+    main->setPlainText(original);
+    return !back->isEnabled();
+}
+void gui() {
+    Editor ed;
+    ed.resize(1440, 930);
+    ed.show();
+    ed.activateWindow();
+    QTest::qWait(120);
+    capture(&ed, "editor");
+    auto *canvas = ed.findChild<QWidget *>("canvas");
+    auto *palette = ed.findChild<QWidget *>("palette");
+    auto *tree = ed.findChild<QTreeWidget *>("mapTree");
+    CHECK(canvas && palette && tree);
+    auto trigger = [&](QString text) {
+        for (auto *a : ed.findChildren<QAction *>()) {
+            if (a->text() == text || a->text().startsWith(text + " ")) {
+                a->trigger();
+                return;
+            }
+        }
+        throw std::runtime_error("Missing action " + text.toStdString());
+    };
+    QTest::keyClick(canvas, Qt::Key_F6);
+    CHECK(ed.currentLayer() == 1);
+    QTest::mouseClick(palette, Qt::LeftButton, {}, QPoint(3 * 32 + 8, 32 + 8));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(12 * 32 + 8, 6 * 32 + 8));
+    CHECK(ed.map().tile(1, {12, 6}) == 11);
+    trigger("Undo");
+    CHECK(ed.map().tile(1, {12, 6}) == 0);
+    trigger("Redo");
+    CHECK(ed.map().tile(1, {12, 6}) == 11);
+    QTest::mouseDClick(palette, Qt::LeftButton, {}, QPoint(10, 7 * 32 + 10));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(11 * 32 + 8, 4 * 32 + 8));
+    CHECK(ed.map().tile(1, {11, 4}) == 56 && ed.map().tile(1, {15, 8}) == 92);
+    trigger("Undo");
+    trigger("Select");
+    QTest::mousePress(canvas, Qt::LeftButton, {}, QPoint(12 * 32 + 8, 6 * 32 + 8));
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, QPoint(13 * 32 + 8, 7 * 32 + 8));
+    trigger("Copy");
+    trigger("Paste");
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(12 * 32 + 8, 9 * 32 + 8));
+    CHECK(ed.map().tile(1, {12, 9}) == 11 && ed.map().tile(0, {12, 9}) == 3);
+    trigger("1/2");
+    CHECK(canvas->width() == ed.map().size.width() * 16);
+    trigger("1/1");
+    auto *town = tree->topLevelItem(0)->child(0);
+    tree->setCurrentItem(town->child(0));
+    CHECK(ed.currentMap() == 2);
+    tree->setCurrentItem(town);
+    trigger("Events");
+    CHECK(ed.currentLayer() == 3);
+    capture(&ed, "events");
+    bool dialogSeen = false;
+    auto dialog = [&](QString expected, const char *file, bool accept = false) {
+        dialogSeen = false;
+        QTimer::singleShot(60, &ed, [&, expected, file, accept] {
+            auto *w = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!w)
+                return;
+            dialogSeen = w->windowTitle().contains(expected);
+            capture(w, file);
+            if (accept)
+                w->accept();
+            else
+                w->reject();
+        });
+    };
+    dialog("Event Editor", "event");
+    QTest::mouseDClick(canvas, Qt::LeftButton, {}, QPoint(14 * 32 + 8, 11 * 32 + 8));
+    CHECK(dialogSeen);
+    dialog("Database", "database");
+    trigger("Database…");
+    CHECK(dialogSeen);
+    dialog("Material Manager", "materials");
+    trigger("Material Manager…");
+    CHECK(dialogSeen);
+    ed.activateWindow();
+    canvas->setFocus();
+    QTest::qWait(75);
+    bool scriptsOk = false, errorsOk = false, eventScriptOk = false, previewOk = false, navigationOk = false;
+    QTimer::singleShot(50, &ed, [&] {
+        auto *w = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!w)
+            return;
+        auto *sections = w->findChild<QListWidget *>("scriptSections");
+        auto *check = w->findChild<QPushButton *>("checkPhp");
+        auto *status = w->findChild<QLabel *>("phpStatus");
+        if (sections && check && status) {
+            check->click();
+            scriptsOk =
+                status->text().contains("Syntax OK") && sections->count() == ed.document().scripts.size();
+            auto *pages = w->findChild<QStackedWidget *>();
+            auto *name = w->findChild<QLineEdit *>("scriptName");
+            auto *add = w->findChild<QPushButton *>("newBehaviour");
+            const auto actors = sections->findItems("Game_Actor", Qt::MatchExactly);
+            const auto examples = sections->findItems("Regeneration", Qt::MatchExactly);
+            if (actors.size() != 1 || !pages || !name || !add || examples.size() != 1) {
+                scriptsOk = false;
+                w->reject();
+                return;
+            }
+            navigationOk = navigate(w, sections, pages);
+            sections->setCurrentItem(examples.first());
+            examples.first()->setCheckState(Qt::Checked);
+            capture(w, "regeneration");
+            sections->setCurrentItem(actors.first());
+            auto *actor = static_cast<QPlainTextEdit *>(pages->currentWidget());
+            actor->setPlainText(actor->toPlainText().replace("parent::attackDamage($target) * 1",
+                                                             "parent::attackDamage($target) * 2"));
+            check->click();
+            capture(w, "scripts");
+            add->click();
+            if (sections->currentItem()->text() != "MyBehaviour" ||
+                sections->currentRow() != sections->count() - 2) {
+                scriptsOk = false;
+                w->reject();
+                return;
+            }
+            capture(w, "behaviour");
+            auto *probe = static_cast<QPlainTextEdit *>(pages->currentWidget());
+            name->selectAll();
+            QTest::keyClicks(name, "FrameProbe");
+            probe->setPlainText(
+                probe->toPlainText()
+                    .replace("function start(): void\n    {",
+                             "function start(): void\n    {\n        Main::$variables->set(19, 42);")
+                    .replace("function update(): void\n    {",
+                             "function update(): void\n    {\n        Main::$variables->add(20);"));
+            check->click();
+            scriptsOk = scriptsOk && status->text().contains("Syntax OK");
+            sections->setCurrentRow(sections->count() - 1);
+            auto *main = static_cast<QPlainTextEdit *>(pages->currentWidget());
+            auto text = main->toPlainText();
+            main->setPlainText("$x = 1;\n$x = );");
+            sections->setCurrentRow(0);
+            check->click();
+            errorsOk =
+                sections->currentRow() == sections->count() - 1 && main->textCursor().blockNumber() == 1;
+            main->setPlainText(
+                text.replace("// battle(1);", "Main::$party->gainGold(17);\nbattle(1);").trimmed());
+            w->activateWindow();
+            main->setFocus();
+            if (!QTest::qWaitFor([w] { return w->isActiveWindow(); }, 1000)) {
+                w->reject();
+                return;
+            }
+            QTimer::singleShot(0, w, [&] {
+                auto *game = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!game || game->objectName() != "playtest")
+                    return;
+                QTimer::singleShot(80, game, [&, game] {
+                    const auto before = game->grab().toImage();
+                    QTest::keyClick(game, Qt::Key_Return);
+                    QTimer::singleShot(80, game, [&, game, before] {
+                        previewOk = game->grab().toImage() != before;
+                        capture(game, "battle");
+                        QTest::keyClick(game, Qt::Key_Escape);
+                    });
+                });
+                QTimer::singleShot(1500, game, &QDialog::reject);
+            });
+            QTest::keyClick(main, Qt::Key_F12);
+            previewOk = previewOk && status->text().contains("Playtest ended");
+            if (!previewOk)
+                std::cerr << "Preview status: " << status->text().toStdString() << std::endl;
+            w->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Apply)->click();
+            add->click();
+            auto *next = static_cast<QPlainTextEdit *>(pages->currentWidget());
+            scriptsOk = scriptsOk && next->toPlainText().contains("class MyBehaviour2 extends Behaviour") &&
+                        next->toPlainText().contains("new MyBehaviour2();");
+            main->setPlainText("Main::$party->gainGold(2);");
+        }
+        w->reject();
+    });
+    QTest::keyClick(canvas, Qt::Key_F11);
+    CHECK(scriptsOk);
+    CHECK(navigationOk);
+    CHECK(errorsOk);
+    CHECK(previewOk);
+    CHECK(ed.document().scripts.last().source.endsWith("battle(1);"));
+    CHECK(ed.document().scripts.at(ed.document().scripts.size() - 2).name == "FrameProbe");
+    QTemporaryDir folder;
+    QString error;
+    CHECK(folder.isValid() && packageGame(ed.document(), folder.filePath("Test"), error));
+    auto snapshot = loadProject(folder.filePath("Test/Game.rpgw"), error);
+    CHECK(snapshot && snapshot->scripts == ed.document().scripts);
+    TestGame applied(*snapshot);
+    CHECK(applied.shows("", "Forest slime"));
+    CHECK(applied.shows("return", "Regen +5 HP"));
+    applied.expect("Main::$variables->get(19) == 42 && Main::$variables->get(20) == 2");
+    applied.expect(
+        "Main::$party->gold == 17 && Main::$scene->enemy->hp == 8 && Main::$player->actor()->hp == 45");
+#ifdef Q_OS_MACOS
+    // Launch the exported binary with its own interpreter and no system PHP on PATH.
+    // A PHP assertion failure keeps the error screen open instead of exiting normally.
+    auto smoke = *snapshot;
+    smoke.scripts.append(Script{"Check exported damage", R"php(
+Main::$scene = new class {
+    public function update(): void {
+        $battle = new Scene_Battle(1);
+        $battle->playerTurn();
+        if ($battle->enemy->hp !== 8 || Main::$party->gold !== 17 || Main::$variables->get(19) !== 42) {
+            throw new Exception('Exported project did not preserve the F11 edits.');
+        }
+        Main::$scene = null;
+    }
+};
+)php"});
+    CHECK(saveProject(smoke, folder.filePath("Test/Game.rpgw"), error));
+    QProcess player;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("PATH", "/usr/bin:/bin");
+    player.setProcessEnvironment(environment);
+    player.start(folder.filePath("Test/RPGPlayer.app/Contents/MacOS/RPGPlayer"), {"-platform", "offscreen"});
+    CHECK(player.waitForStarted(3000));
+    if (!player.waitForFinished(6000)) {
+        player.kill();
+        player.waitForFinished();
+        throw std::runtime_error("Exported player did not finish. " +
+                                 player.readAllStandardError().toStdString());
+    }
+    CHECK(player.exitStatus() == QProcess::NormalExit && player.exitCode() == 0);
+#endif
+    auto out = qEnvironmentVariable("RPG_PREVIEWS");
+    if (!out.isEmpty()) {
+        snapshot->scripts.removeAt(snapshot->scripts.size() - 2);
+        snapshot->scripts[1].enabled = false;
+        CHECK(saveProject(*snapshot, out + "/combat-test.rpgw", error));
+    }
+    trigger("Undo");
+    CHECK(ed.document().scripts == Project::sample().scripts);
+    QTimer::singleShot(50, &ed, [&] {
+        auto *w = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!w)
+            return;
+        for (auto *b : w->findChildren<QPushButton *>())
+            if (b->text() == "Edit…") {
+                QTimer::singleShot(50, w, [&] {
+                    auto *command = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                    if (!command)
+                        return;
+                    auto *code = command->findChild<QPlainTextEdit *>("phpSource");
+                    eventScriptOk = code && code->isVisible() && code->toPlainText() == "Village::greet();";
+                    capture(command, "script-event");
+                    if (code)
+                        code->setPlainText("reward(5);");
+                    command->accept();
+                });
+                b->click();
+                break;
+            }
+        w->accept();
+    });
+    QTest::mouseDClick(canvas, Qt::LeftButton, {}, QPoint(14 * 32 + 8, 11 * 32 + 8));
+    CHECK(eventScriptOk && ed.map().events.value(ed.map().key({14, 11})).commands[0].text == "reward(5);");
+    trigger("Undo");
+    dialog("Playtest", "game");
+    trigger("Playtest");
+    CHECK(dialogSeen);
+    dialog("New Map", "new-map", true);
+    trigger("New Map…");
+    CHECK(dialogSeen && ed.document().maps.size() == 4);
+    trigger("Undo");
+    CHECK(ed.document().maps.size() == 3);
+    ed.hide();
+}
+} // namespace
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    styleEditor();
+    try {
+        drawing();
+        storage();
+        gameplay();
+        scripting();
+        behaviours();
+        definitions();
+        gui();
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << std::endl;
+        return 1;
+    }
+    std::cout << "Map editing, storage, gameplay and GUI tests passed.\n";
+}

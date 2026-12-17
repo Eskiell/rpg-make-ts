@@ -1,0 +1,260 @@
+#include "project.h"
+#include <QBuffer>
+#include <QFile>
+#include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+namespace rpg {
+namespace {
+constexpr auto ProjectFormat = "RPG Make PHP 1";
+constexpr auto ScriptLanguage = "php";
+constexpr int FileLimit = 96 * 1024 * 1024;
+QJsonObject encode(const Project &p, bool dataOnly = false) {
+    QJsonArray maps, items, enemies, sheets, passage, scripts;
+    if (!dataOnly)
+        for (const auto &script : p.scripts)
+            scripts.append(
+                QJsonObject{{"name", script.name}, {"source", script.source}, {"enabled", script.enabled}});
+    for (const auto &i : p.items)
+        items.append(QJsonArray{i.name, i.healing});
+    for (const auto &e : p.enemies)
+        enemies.append(QJsonArray{e.name, e.hp, e.attack, e.reward});
+    if (!dataOnly)
+        for (const auto &s : p.sheets) {
+            QBuffer png;
+            png.open(QIODevice::WriteOnly);
+            if (!s.image.save(&png, "PNG"))
+                return {};
+            sheets.append(QJsonArray{s.name, QString::fromLatin1(png.data().toBase64())});
+        }
+    for (int value : p.passage)
+        passage.append(value);
+    for (auto it = p.maps.cbegin(); it != p.maps.cend(); ++it) {
+        const auto &m = it.value();
+        QJsonArray layers, events;
+        for (const auto &plane : m.layers) {
+            QJsonArray runs;
+            for (int i = 0; i < plane.size();) {
+                int end = i + 1;
+                while (end < plane.size() && plane[end] == plane[i])
+                    ++end;
+                runs.append(plane[i]);
+                runs.append(end - i);
+                i = end;
+            }
+            layers.append(runs);
+        }
+        for (auto ev = m.events.cbegin(); ev != m.events.cend(); ++ev) {
+            const auto &e = ev.value();
+            QJsonArray commands;
+            for (const auto &c : e.commands)
+                commands.append(
+                    QJsonArray{int(c.type), c.text, c.value, c.target.x(), c.target.y(), c.enabled});
+            events.append(QJsonObject{{"cell", ev.key()},
+                                      {"name", e.name},
+                                      {"graphic", e.graphic},
+                                      {"solid", e.solid},
+                                      {"touch", e.touch},
+                                      {"once", e.once},
+                                      {"condition", e.condition},
+                                      {"commands", commands}});
+        }
+        maps.append(QJsonObject{{"id", it.key()},
+                                {"name", m.name},
+                                {"parent", m.parent},
+                                {"width", m.size.width()},
+                                {"height", m.size.height()},
+                                {"runs", layers},
+                                {"events", events}});
+    }
+    return {{"format", ProjectFormat},
+            {"language", ScriptLanguage},
+            {"scripts", scripts},
+            {"title", p.title},
+            {"hero", p.hero},
+            {"hp", p.hp},
+            {"attack", p.attack},
+            {"graphic", p.graphic},
+            {"items", items},
+            {"enemies", enemies},
+            {"sheets", sheets},
+            {"passage", passage},
+            {"maps", maps},
+            {"start", QJsonArray{p.startMap, p.start.x(), p.start.y()}}};
+}
+
+struct Invalid {};
+void check(bool ok) {
+    if (!ok)
+        throw Invalid{};
+}
+int number(QJsonValue v, int low, int high) {
+    auto n = v.toInt(-1);
+    check(n >= low && n <= high);
+    return n;
+}
+QString name(QJsonValue v) {
+    check(v.isString() && !v.toString().trimmed().isEmpty());
+    return v.toString();
+}
+bool flag(QJsonValue v) {
+    check(v.isBool());
+    return v.toBool();
+}
+QJsonArray list(QJsonValue v) {
+    check(v.isArray());
+    return v.toArray();
+}
+Project decode(const QJsonObject &o) {
+    check(o["format"] == ProjectFormat && o["language"] == ScriptLanguage);
+    Project p;
+    p.scripts.clear();
+    for (auto v : list(o["scripts"])) {
+        auto section = v.toObject();
+        check(section["source"].isString());
+        p.scripts.append({name(section["name"]), section["source"].toString(), flag(section["enabled"])});
+    }
+    p.title = name(o["title"]);
+    p.hero = name(o["hero"]);
+    p.hp = number(o["hp"], 1, 9999);
+    p.attack = number(o["attack"], 1, 9999);
+    p.graphic = number(o["graphic"], 1, 3);
+    p.items.clear();
+    for (auto v : list(o["items"])) {
+        auto a = v.toArray();
+        p.items.append({name(a.at(0)), number(a.at(1), 0, 9999)});
+    }
+    p.enemies.clear();
+    for (auto v : list(o["enemies"])) {
+        auto a = v.toArray();
+        p.enemies.append(
+            {name(a.at(0)), number(a.at(1), 1, 9999), number(a.at(2), 1, 9999), number(a.at(3), 0, 9999)});
+    }
+    check(!p.items.empty() && !p.enemies.empty());
+    for (auto v : list(o["sheets"])) {
+        auto a = v.toArray();
+        QBuffer buf;
+        buf.setData(QByteArray::fromBase64(a.at(1).toString().toLatin1()));
+        buf.open(QIODevice::ReadOnly);
+        QImageReader reader(&buf, "png");
+        check(reader.size().width() == Columns * Tile && reader.size().height() <= MaxRows * Tile);
+        check(p.addSheet(name(a.at(0)), reader.read()));
+    }
+    auto passage = list(o["passage"]);
+    check(passage.size() == p.passage.size());
+    for (int i = 0; i < passage.size(); ++i)
+        p.passage[i] = number(passage.at(i), 0, 2);
+    p.maps.clear();
+    auto maps = list(o["maps"]);
+    check(!maps.empty() && maps.size() <= MaxMaps);
+    for (auto v : maps) {
+        auto a = v.toObject();
+        int id = number(a["id"], 1, 999999);
+        check(!p.maps.contains(id));
+        Map m(name(a["name"]), {number(a["width"], 1, MaxExtent), number(a["height"], 1, MaxExtent)});
+        m.parent = number(a["parent"], 0, 999999);
+        auto layers = list(a["runs"]);
+        check(layers.size() == 3);
+        int cells = m.size.width() * m.size.height();
+        for (int l = 0; l < 3; ++l) {
+            auto runs = list(layers.at(l));
+            int index = 0;
+            for (int i = 0; i < runs.size(); i += 2) {
+                int tile = number(runs.at(i), 0, p.passage.size() - 1);
+                int count = number(runs.at(i + 1), 1, cells - index);
+                std::fill_n(m.layers[l].begin() + index, count, tile);
+                index += count;
+            }
+            check(index == cells);
+        }
+        for (auto value : list(a["events"])) {
+            auto ev = value.toObject();
+            int key = number(ev["cell"], 0, cells - 1);
+            check(!m.events.contains(key));
+            Event e{name(ev["name"]),
+                    number(ev["graphic"], 0, 6),
+                    flag(ev["solid"]),
+                    flag(ev["touch"]),
+                    flag(ev["once"]),
+                    number(ev["condition"], 0, 99),
+                    {}};
+            for (auto row : list(ev["commands"])) {
+                auto c = row.toArray();
+                auto type = CommandType(number(c.at(0), 0, int(CommandType::Script)));
+                int n = number(c.at(2), 0, 999999);
+                if (type == CommandType::Switch)
+                    check(n >= 1 && n <= 99);
+                if (type == CommandType::Item)
+                    check(n < p.items.size());
+                if (type == CommandType::Battle)
+                    check(n < p.enemies.size());
+                check(c.at(1).isString());
+                e.commands.append({type,
+                                   c.at(1).toString(),
+                                   n,
+                                   {number(c.at(3), 0, MaxExtent - 1), number(c.at(4), 0, MaxExtent - 1)},
+                                   flag(c.at(5))});
+            }
+            m.events.insert(key, e);
+        }
+        p.maps.insert(id, m);
+    }
+    auto start = list(o["start"]);
+    p.startMap = number(start.at(0), 1, 999999);
+    p.start = {number(start.at(1), 0, MaxExtent - 1), number(start.at(2), 0, MaxExtent - 1)};
+    auto valid = [&](int id, QPoint pos) {
+        check(p.maps.contains(id) && p.maps.constFind(id)->bounds().contains(pos));
+    };
+    valid(p.startMap, p.start);
+    for (const auto &m : std::as_const(p.maps)) {
+        QSet<int> ancestors;
+        for (int id = m.parent; id; id = p.maps.constFind(id)->parent) {
+            check(p.maps.contains(id) && !ancestors.contains(id));
+            ancestors.insert(id);
+        }
+        for (const auto &e : m.events)
+            for (const auto &c : e.commands)
+                if (c.type == CommandType::Transfer)
+                    valid(c.value, c.target);
+    }
+    return p;
+}
+} // namespace
+QJsonObject runtimeData(const Project &p) {
+    return encode(p, true);
+}
+bool saveProject(const Project &p, const QString &path, QString &error) {
+    auto obj = encode(p);
+    const auto bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    if (obj.isEmpty() || bytes.size() > FileLimit) {
+        error = "Unable to encode this project within 96 MiB.";
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        error = file.errorString();
+        return false;
+    }
+    return true;
+}
+std::optional<Project> loadProject(const QString &path, QString &error) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = file.errorString();
+        return {};
+    }
+    if (file.size() > FileLimit) {
+        error = "Project exceeds 96 MiB.";
+        return {};
+    }
+    try {
+        return decode(QJsonDocument::fromJson(file.readAll()).object());
+    } catch (const Invalid &) {
+        error = "Invalid or unsupported RPG Make PHP project. The current project is unchanged.";
+        return {};
+    }
+}
+} // namespace rpg
