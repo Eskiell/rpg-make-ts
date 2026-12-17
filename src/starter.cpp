@@ -11,9 +11,9 @@ namespace rpg {
 Script scriptTemplate(const QString &name) {
     static const bool initialized = initializeScripts();
     Q_UNUSED(initialized);
-    QFile source(":/php/" + name + ".php");
+    QFile source(":/scripts/" + name + ".ts");
     if (!source.open(QIODevice::ReadOnly))
-        qFatal("Missing PHP template: %s", qPrintable(name));
+        qFatal("Missing TypeScript template: %s", qPrintable(name));
     return {name, QString::fromUtf8(source.readAll())};
 }
 

@@ -17,8 +17,8 @@ QImage readFogTexture(QIODevice &input) {
     return reader.read().convertToFormat(QImage::Format_ARGB32_Premultiplied);
 }
 namespace {
-constexpr auto ProjectFormat = "RPG Make PHP 1";
-constexpr auto ScriptLanguage = "php";
+constexpr auto ProjectFormat = "RPG Make TS 1";
+constexpr auto ScriptLanguage = "typescript";
 constexpr int FileLimit = 96 * 1024 * 1024;
 constexpr int FogPixelLimit = 32 * 1024 * 1024;
 QJsonObject encode(const Project &p, bool dataOnly = false) {
@@ -323,7 +323,7 @@ std::optional<Project> loadProject(const QString &path, QString &error) {
     try {
         return decode(QJsonDocument::fromJson(file.readAll()).object());
     } catch (const Invalid &) {
-        error = "Invalid or unsupported RPG Make PHP project. The current project is unchanged.";
+        error = "Invalid or unsupported RPG Make TS project. The current project is unchanged.";
         return {};
     }
 }
