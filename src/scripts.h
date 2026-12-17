@@ -47,7 +47,11 @@ class ScriptSession {
     ScriptError start(const Project &project);
     ScriptError run(const Script &script, int index);
     ScriptError frame(Frame &out, const QStringList &pressed = {}, const QStringList &held = {});
+    ScriptError beginOnline(const QString &name, const QJsonObject &saved, const QJsonObject &world);
+    ScriptError onlineState(QJsonObject &out, bool save = false);
+    ScriptError setOnlineWorld(const QJsonObject &world);
 };
+bool validWorldValues(const QJsonObject &values);
 QJsonObject runtimeData(const Project &project);
 ScriptError checkScripts(const QList<Script> &scripts);
 ScriptError checkEventScript(const QList<Script> &scripts, const QString &source);

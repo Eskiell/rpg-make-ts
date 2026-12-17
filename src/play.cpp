@@ -1,9 +1,9 @@
 #include "play.h"
 #include "dialogs.h"
-#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QTimer>
+#include <utility>
 
 namespace rpg {
 namespace {
@@ -87,20 +87,57 @@ void drawFrame(QPainter &p, const Project &project, const Tiles &tiles, const Fr
     }
 }
 
+FrameRenderer::FrameRenderer(const Project &p) : project(p), tiles(p) {
+    elapsed.start();
+}
+QImage FrameRenderer::snapshot() const {
+    QImage image(640, 480, QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&image);
+    drawFrame(painter, project, tiles, frame, elapsed.elapsed() / 1000.);
+    painter.end();
+    return image;
+}
+void FrameRenderer::present(Frame next) {
+    for (const auto &command : next.draws) {
+        const auto row = command.toArray();
+        if (row.at(0) != "map")
+            continue;
+        const int id = row.at(1).toInt();
+        if (id == mapId || !project.maps.contains(id))
+            break;
+        const auto &fx = project.maps.constFind(id)->effects;
+        transition = row.size() >= 14 ? row.at(12).toString() : fx.transition;
+        duration = row.size() >= 14 ? number(row.at(13), 100, 5000) : fx.duration;
+        if (transition != "instant" && MapEffects::Transitions.contains(transition)) {
+            previous = snapshot();
+            transitionStart = elapsed.elapsed();
+        } else {
+            previous = {};
+        }
+        mapId = id;
+        break;
+    }
+    frame = std::move(next);
+}
+bool FrameRenderer::transitioning() const {
+    return !previous.isNull() && elapsed.elapsed() - transitionStart < duration;
+}
+void FrameRenderer::paint(QPainter &p) const {
+    if (transitioning()) {
+        const double progress = double(elapsed.elapsed() - transitionStart) / duration;
+        drawTransition(p, previous, snapshot(), transition, progress);
+    } else {
+        drawFrame(p, project, tiles, frame, elapsed.elapsed() / 1000.0);
+    }
+}
+
 namespace {
 class PlayWindow final : public QDialog {
     const Project &project;
-    Tiles tiles;
+    FrameRenderer renderer;
     ScriptSession session;
     QTimer timer;
-    QElapsedTimer elapsed;
-    int mapId = 0;
-    QImage previous;
-    QString transition;
-    qint64 transitionStart = 0;
-    int duration = 0;
     QStringList pressed, held;
-    Frame frame;
     ScriptError scriptError;
     static QString keyName(QKeyEvent *e) {
         return QKeySequence(e->key()).toString(QKeySequence::PortableText).toLower();
@@ -126,54 +163,24 @@ class PlayWindow final : public QDialog {
         pressed.clear();
         QDialog::focusOutEvent(e);
     }
-    QImage snapshot() const {
-        QImage image(size(), QImage::Format_ARGB32_Premultiplied);
-        QPainter painter(&image);
-        drawFrame(painter, project, tiles, frame, elapsed.elapsed() / 1000.);
-        painter.end();
-        return image;
-    }
-    void enterMap(const Frame &next) {
-        for (const auto &command : next.draws) {
-            const auto row = command.toArray();
-            if (row.at(0) != "map")
-                continue;
-            const int id = row.at(1).toInt();
-            if (id == mapId || !project.maps.contains(id))
-                return;
-            const auto &fx = project.maps.constFind(id)->effects;
-            transition = row.size() >= 14 ? row.at(12).toString() : fx.transition;
-            duration = row.size() >= 14 ? number(row.at(13), 100, 5000) : fx.duration;
-            if (transition != "instant" && MapEffects::Transitions.contains(transition)) {
-                previous = snapshot();
-                transitionStart = elapsed.elapsed();
-            }
-            mapId = id;
-            return;
-        }
-    }
     void tick() {
         // Hold game logic and discard taps during the transition, keeping held movement keys.
-        if (!previous.isNull()) {
+        if (renderer.transitioning()) {
             pressed.clear();
-            if (elapsed.elapsed() - transitionStart < duration) {
-                update();
-                return;
-            }
-            previous = {};
+            update();
+            return;
         }
         Frame next;
         scriptError = session.frame(next, pressed, held);
-        if (!scriptError && !next.finished)
-            enterMap(next);
-        frame = std::move(next);
         pressed.clear();
-        if (scriptError || frame.finished)
+        if (scriptError || next.finished)
             timer.stop();
-        if (frame.finished) {
+        if (next.finished) {
             accept();
             return;
         }
+        if (!scriptError)
+            renderer.present(std::move(next));
         update();
     }
     void paintEvent(QPaintEvent *) override {
@@ -186,17 +193,12 @@ class PlayWindow final : public QDialog {
             p.drawText(rect().adjusted(28, 0, -28, -22), Qt::AlignBottom, "Press any key to return.");
             return;
         }
-        if (!previous.isNull()) {
-            const double progress = double(elapsed.elapsed() - transitionStart) / duration;
-            drawTransition(p, previous, snapshot(), transition, progress);
-        } else {
-            drawFrame(p, project, tiles, frame, elapsed.elapsed() / 1000.0);
-        }
+        renderer.paint(p);
     }
 
   public:
     ScriptError error() const { return scriptError; }
-    PlayWindow(QWidget *parent, const Project &p) : QDialog(parent), project(p), tiles(p) {
+    PlayWindow(QWidget *parent, const Project &p) : QDialog(parent), project(p), renderer(p) {
         setWindowTitle(parent ? p.title + " — Playtest" : p.title);
         setObjectName("playtest");
         setFixedSize(640, 480);
@@ -204,7 +206,6 @@ class PlayWindow final : public QDialog {
         if (scriptError)
             return;
         connect(&timer, &QTimer::timeout, this, &PlayWindow::tick);
-        elapsed.start();
         timer.setTimerType(Qt::PreciseTimer);
         timer.start(16);
         QTimer::singleShot(0, this, &PlayWindow::tick);

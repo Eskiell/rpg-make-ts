@@ -104,6 +104,8 @@ QList<Script> starterScripts();
 
 struct Project {
     QList<Script> scripts = starterScripts();
+    QString worldId;
+    bool multiplayerMenu = false;
     QString title = "New Adventure", hero = "Rowan";
     int hp = 50, attack = 12, graphic = 2;
     QList<Item> items = {{"Potion", 25}, {"Elixir", 100}};

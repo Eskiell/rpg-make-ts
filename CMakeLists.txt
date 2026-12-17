@@ -1,15 +1,17 @@
 cmake_minimum_required(VERSION 3.21)
-project(RPGMakeTS VERSION 0.13.0 LANGUAGES C CXX)
+project(RPGMakeTS VERSION 0.14.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 
 add_library(rpg_core STATIC
     src/scripts.cpp src/starter.cpp src/scripteditor.cpp
     src/project.cpp src/package.cpp src/storage.cpp src/tiles.cpp src/art.cpp
     src/editor.cpp src/canvas.cpp src/layerbar.cpp src/prefabs.cpp src/dialogs.cpp src/play.cpp src/icons.cpp
-    src/effects.cpp src/effectseditor.cpp)
+    src/effects.cpp src/effectseditor.cpp
+    src/online.h src/online.cpp src/worldserver.cpp src/onlineplay.cpp src/onlinecli.cpp)
+set_target_properties(rpg_core PROPERTIES AUTOMOC ON)
 file(GLOB game_scripts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.ts")
 qt_add_resources(rpg_core "game_scripts"
     PREFIX "/scripts" BASE "${CMAKE_CURRENT_SOURCE_DIR}/scripts" FILES ${game_scripts})
@@ -17,7 +19,7 @@ qt_add_resources(rpg_core "runtime"
     PREFIX "/runtime" BASE "${CMAKE_CURRENT_SOURCE_DIR}/src" FILES src/compiler.js)
 include(cmake/TypeScript.cmake)
 target_include_directories(rpg_core PUBLIC src)
-target_link_libraries(rpg_core PUBLIC Qt6::Widgets)
+target_link_libraries(rpg_core PUBLIC Qt6::Widgets Qt6::Network)
 if(NOT MSVC)
     target_compile_options(rpg_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -34,7 +36,7 @@ add_dependencies(RPGMakeTS RPGPlayer)
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    add_executable(rpg_tests tests/tests.cpp)
+    add_executable(rpg_tests tests/tests.cpp tests/online.cpp tests/onlinegui.cpp)
     target_link_libraries(rpg_tests PRIVATE rpg_core Qt6::Test)
     add_dependencies(rpg_tests RPGPlayer)
     add_test(NAME rpg_make_ts COMMAND rpg_tests -platform offscreen)

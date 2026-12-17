@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QUuid>
 
 namespace rpg {
 QImage readFogTexture(QIODevice &input) {
@@ -122,6 +123,10 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
                      {"aboveCharacters", aboveCharacters},
                      {"maps", maps},
                      {"start", QJsonArray{p.startMap, p.start.x(), p.start.y()}}};
+    if (!dataOnly) {
+        data.insert("worldId", p.worldId);
+        data.insert("multiplayerMenu", p.multiplayerMenu);
+    }
     if (!dataOnly && !p.prefabs.isEmpty()) {
         QJsonArray library;
         for (const auto &prefab : p.prefabs)
@@ -226,6 +231,15 @@ Project decode(const QJsonObject &o) {
         p.scripts.append({name(section["name"]), section["source"].toString(), flag(section["enabled"])});
     }
     p.title = name(o["title"]);
+    // Independently opened copies of a pre-multiplayer project must agree on an identity.
+    const auto id = o.contains("worldId")
+                        ? QUuid(o["worldId"].toString())
+                        : QUuid::createUuidV5(QUuid("{f8aa489a-a602-45c0-bce2-769f26995bd8}"),
+                                              QJsonDocument(o).toJson(QJsonDocument::Compact));
+    check(!id.isNull());
+    p.worldId = id.toString(QUuid::WithoutBraces);
+    if (o.contains("multiplayerMenu"))
+        p.multiplayerMenu = flag(o["multiplayerMenu"]);
     p.hero = name(o["hero"]);
     p.hp = number(o["hp"], 1, 9999);
     p.attack = number(o["attack"], 1, 9999);
