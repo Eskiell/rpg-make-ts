@@ -261,7 +261,7 @@ Project Project::sample() {
     for (int y = 10; y <= 12; ++y)
         door(village, {35, y}, 3, {1, 9});
     village.events[village.key({14, 11})] = {
-        "Mira", 1, true, false, false, 0, {{CommandType::Script, "Village::greet();", 0, {}}}};
+        "Mira", 1, true, false, false, 0, {{CommandType::Script, "Village.greet();", 0, {}}}};
     p.scripts.insert(p.scripts.size() - 1, scriptTemplate("Village"));
     village.events[village.key({20, 12})] = {
         "Crossroads",

@@ -25,7 +25,7 @@ struct Revision : QUndoCommand {
     void redo() override { apply(true); }
     void undo() override { apply(false); }
 };
-const QString filter = "RPG Make PHP projects (*.rpgw)";
+const QString filter = "RPG Make TS projects (*.rpgw)";
 } // namespace
 Editor::Editor() {
     setWindowIcon(icon("project"));
@@ -239,22 +239,22 @@ void Editor::createActions() {
     auto *help = menuBar()->addMenu("&Help");
     action(help, "Getting Started", "", Qt::Key_F1, [this] {
         QMessageBox::information(
-            this, "RPG Make PHP",
+            this, "RPG Make TS",
             "Drag over the tile palette to pick a block. Right-drag on the map to sample tiles. Double-click "
             "a house or tree to select the whole object. The top-left tile erases.\n\n"
             "F5, F6, F7   Edit layers\nF8   Edit events. Double-click a cell or right-click for a starting "
             "position.\n"
             "F9   Edit passage and draw order in Tilesets. Right-click a palette tile for quick access.\n"
-            "F10   Manage PNG tilesets\nF11   Edit PHP "
+            "F10   Manage PNG tilesets\nF11   Edit TypeScript "
             "scripts\nF12   Playtest\n\n"
             "Right-click the map tree to add a map. Double-click a map to change its size, fog, "
             "particles or entry transition.\n\n"
             "Play with arrow keys, Space or Enter to interact, I for inventory and Esc to return.");
     });
-    action(help, "About RPG Make PHP", "", {}, [this] {
+    action(help, "About RPG Make TS", "", {}, [this] {
         QMessageBox::about(
-            this, "About RPG Make PHP",
-            "RPG Make PHP 0.4\nC++ and Qt editor with PHP game scripts.\nProject format: .rpgw");
+            this, "About RPG Make TS",
+            "RPG Make TS 0.9.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
     });
 }
 void Editor::chooseMode(int index) {
@@ -308,7 +308,7 @@ void Editor::switchMap(int id) {
 }
 void Editor::refresh(bool rebuild) {
     if (rebuild) {
-        setWindowTitle(project.title + "[*] — RPG Make PHP");
+        setWindowTitle(project.title + "[*] — RPG Make TS");
         tiles = Tiles(project);
         palette->setFixedSize(tiles.image().size());
         if (std::any_of(brush.cells.cbegin(), brush.cells.cend(),
@@ -570,6 +570,10 @@ void Editor::exportImage() {
         QMessageBox::warning(this, "Export Map", "Could not write the image.");
 }
 void Editor::testGame() {
+    if (auto error = checkProjectScripts(project)) {
+        QMessageBox::warning(this, "TypeScript", error.describe(project.scripts));
+        return;
+    }
     playtest(this, project);
 }
 } // namespace rpg

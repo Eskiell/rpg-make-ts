@@ -103,7 +103,7 @@ bool commandDialog(QWidget *parent, const Project &p, int map, Command &c) {
     if (c.type == CommandType::Battle)
         enemies->setCurrentIndex(c.value);
     pages->addWidget(new QLabel("Restore the hero to full HP."));
-    auto *script = phpEdit(pages);
+    auto *script = tsEdit(pages);
     script->setPlaceholderText("message(\"Hello!\");");
     if (c.type == CommandType::Script) {
         script->setPlainText(c.text);
@@ -112,9 +112,9 @@ bool commandDialog(QWidget *parent, const Project &p, int map, Command &c) {
     auto *scriptPage = new QWidget;
     auto *scriptLayout = new QVBoxLayout(scriptPage);
     scriptLayout->setContentsMargins(0, 0, 0, 0);
-    scriptLayout->addWidget(new QLabel("PHP event code"));
+    scriptLayout->addWidget(new QLabel("TypeScript event code"));
     scriptLayout->addWidget(script);
-    auto *check = new QPushButton("Check Syntax");
+    auto *check = new QPushButton("Check Types");
     check->setAutoDefault(false);
     auto *status = new QLabel;
     status->setTextFormat(Qt::PlainText);
@@ -124,15 +124,17 @@ bool commandDialog(QWidget *parent, const Project &p, int map, Command &c) {
     bar->addWidget(check);
     scriptLayout->addLayout(bar);
     QObject::connect(script, &QPlainTextEdit::textChanged, status, &QLabel::clear);
-    QObject::connect(check, &QPushButton::clicked, &dlg, [script, status] {
-        auto error = checkScripts({Script{"Event", script->toPlainText()}});
-        if (error) {
+    QObject::connect(check, &QPushButton::clicked, &dlg, [script, status, &p] {
+        auto error = checkEventScript(p.scripts, script->toPlainText());
+        if (error && error.section >= 0) {
+            status->setText(error.describe(p.scripts));
+        } else if (error) {
             status->setText(QString("Line %1   %2").arg(error.line).arg(error.message));
             auto block = script->document()->findBlockByNumber(qMin(error.line, script->blockCount()) - 1);
             script->setTextCursor(QTextCursor(block));
             script->setFocus();
         } else
-            status->setText("Syntax OK");
+            status->setText("TypeScript OK");
     });
     pages->addWidget(scriptPage);
     QObject::connect(type, &QComboBox::currentIndexChanged, pages, &QStackedWidget::setCurrentIndex);

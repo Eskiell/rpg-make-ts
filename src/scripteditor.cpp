@@ -6,9 +6,9 @@
 
 namespace rpg {
 namespace {
-class PhpColors final : public QSyntaxHighlighter {
+class TsColors final : public QSyntaxHighlighter {
     const QRegularExpression tokens{
-        R"php(//[^\n]*|#(?!\[)[^\n]*|/\*.*?(?:\*/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\$[a-zA-Z_]\w*|<\?php|\?>|\b(?:abstract|and|array|as|bool|break|callable|case|catch|class|clone|const|continue|declare|default|do|echo|else|elseif|empty|enum|eval|exit|extends|false|final|finally|float|fn|for|foreach|function|global|if|implements|include|include_once|instanceof|int|interface|isset|match|mixed|namespace|new|null|object|or|parent|print|private|protected|public|readonly|require|require_once|return|self|static|string|switch|throw|trait|true|try|unset|use|void|while|yield)\b|\b[A-Z]\w*|\b\d[\d_]*\b)php"};
+        R"ts(//[^\n]*|/\*.*?(?:\*/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:abstract|any|as|async|await|bigint|boolean|break|case|catch|class|const|constructor|continue|declare|default|delete|do|else|enum|export|extends|false|finally|for|from|function|get|if|implements|import|in|instanceof|interface|keyof|let|namespace|never|new|null|number|object|of|override|private|protected|public|readonly|return|set|static|string|super|switch|this|throw|true|try|type|typeof|undefined|unknown|var|void|while|yield)\b|\b[A-Z]\w*|\b\d[\d_]*\b)ts"};
     void highlightBlock(const QString &line) override {
         const QColor comment("#398052");
         int start = 0;
@@ -29,14 +29,12 @@ class PhpColors final : public QSyntaxHighlighter {
             auto token = match.capturedView();
             auto ch = token.front();
             QTextCharFormat fmt;
-            if (ch == '#' || ch == '/') {
+            if (ch == '/') {
                 fmt.setForeground(comment);
                 if (token.startsWith(u"/*") && !token.endsWith(u"*/"))
                     setCurrentBlockState(1);
-            } else if (ch == '"' || ch == '\'')
+            } else if (ch == '`' || ch == '"' || ch == '\'')
                 fmt.setForeground(QColor("#a8342e"));
-            else if (ch == '$')
-                fmt.setForeground(QColor("#9e3f86"));
             else if (ch.isUpper())
                 fmt.setForeground(QColor("#006e88"));
             else if (ch.isDigit())
@@ -50,11 +48,45 @@ class PhpColors final : public QSyntaxHighlighter {
     }
 
   public:
-    explicit PhpColors(QTextDocument *doc) : QSyntaxHighlighter(doc) {}
+    explicit TsColors(QTextDocument *doc) : QSyntaxHighlighter(doc) {}
 };
 
-class PhpEdit final : public QPlainTextEdit {
+class TsEdit final : public QPlainTextEdit {
     QWidget *gutter = new QWidget(this);
+    QCompleter *popup = nullptr;
+    int prefixStart = 0;
+    void suggest() {
+        auto cursor = textCursor();
+        auto line = cursor.block().text().left(cursor.positionInBlock());
+        static const QRegularExpression identifier("[a-zA-Z0-9_$]*$");
+        const auto prefix = identifier.match(line).captured();
+        prefixStart = cursor.position() - prefix.size();
+        const auto names = completions(cursor.position());
+        if (names.isEmpty())
+            return;
+        if (!popup) {
+            popup = new QCompleter(this);
+            popup->setWidget(this);
+            popup->setModel(new QStringListModel(popup));
+            popup->setCaseSensitivity(Qt::CaseInsensitive);
+            connect(popup, qOverload<const QString &>(&QCompleter::activated), this,
+                    [this](const QString &name) {
+                        auto cursor = textCursor();
+                        cursor.setPosition(prefixStart, QTextCursor::KeepAnchor);
+                        cursor.insertText(name);
+                        setTextCursor(cursor);
+                    });
+        }
+        static_cast<QStringListModel *>(popup->model())->setStringList(names);
+        showSuggestions(prefix);
+    }
+    void showSuggestions(const QString &prefix) {
+        popup->setCompletionPrefix(prefix);
+        popup->popup()->setCurrentIndex(popup->completionModel()->index(0, 0));
+        auto area = cursorRect();
+        area.setWidth(qMax(220, popup->popup()->sizeHintForColumn(0) + 32));
+        popup->complete(area);
+    }
     void margins() {
         int width =
             fontMetrics().horizontalAdvance('0') * qMax(3, int(QString::number(blockCount()).size())) + 18;
@@ -83,6 +115,16 @@ class PhpEdit final : public QPlainTextEdit {
         margins();
     }
     void keyPressEvent(QKeyEvent *e) override {
+        const bool showing = popup && popup->popup()->isVisible();
+        if (showing && (e->key() == Qt::Key_Enter || e->key() == Qt::Key_Return ||
+                        e->key() == Qt::Key_Escape || e->key() == Qt::Key_Tab)) {
+            e->ignore();
+            return;
+        }
+        if (completions && e->key() == Qt::Key_Space && e->modifiers() == Qt::ControlModifier) {
+            suggest();
+            return;
+        }
         if (e->key() == Qt::Key_Tab && e->modifiers() == Qt::NoModifier) {
             insertPlainText("    ");
             return;
@@ -96,11 +138,24 @@ class PhpEdit final : public QPlainTextEdit {
             return;
         }
         QPlainTextEdit::keyPressEvent(e);
+        if (completions && e->text() == ".") {
+            suggest();
+        } else if (showing) {
+            const auto length = textCursor().position() - prefixStart;
+            if (length < 0 ||
+                (e->key() != Qt::Key_Backspace &&
+                 (e->text().isEmpty() || !(e->text()[0].isLetterOrNumber() || e->text() == "_")))) {
+                popup->popup()->hide();
+                return;
+            }
+            showSuggestions(textCursor().block().text().left(textCursor().positionInBlock()).right(length));
+        }
     }
 
   public:
-    explicit PhpEdit(QWidget *parent) : QPlainTextEdit(parent) {
-        setObjectName("phpSource");
+    std::function<QStringList(int)> completions;
+    explicit TsEdit(QWidget *parent) : QPlainTextEdit(parent) {
+        setObjectName("tsSource");
         auto f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
 #ifdef Q_OS_MACOS
         f.setFamily("Menlo");
@@ -110,7 +165,7 @@ class PhpEdit final : public QPlainTextEdit {
         setFont(f);
         setLineWrapMode(QPlainTextEdit::NoWrap);
         setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
-        new PhpColors(document());
+        new TsColors(document());
         gutter->installEventFilter(this);
         connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { margins(); });
         connect(this, &QPlainTextEdit::updateRequest, this, [this] { gutter->update(); });
@@ -147,6 +202,7 @@ class ScriptEditor final : public QDialog {
     };
     QList<Visit> history;
     DefinitionIndex definitions;
+    QTimer diagnostics;
     bool dirty = true;
     QPointer<QPlainTextEdit> hovered;
     int pressedLink = -1;
@@ -162,8 +218,7 @@ class ScriptEditor final : public QDialog {
             return {};
         if (dirty) {
             dirty = false;
-            if (!definitions.build(collect()))
-                info("Could not index PHP definitions. Check the bundled PHP interpreter.", true);
+            definitions.build(collect());
         }
         return definitions.at(row(), pos);
     }
@@ -258,14 +313,14 @@ class ScriptEditor final : public QDialog {
             return;
         }
         auto *menu = new QMenu(this);
-        menu->setObjectName("phpDefinitions");
+        menu->setObjectName("tsDefinitions");
         menu->setAttribute(Qt::WA_DeleteOnClose);
         menu->addSection("Go to Definition");
         for (const auto &target : link.targets) {
             int line = source(target.section)->document()->findBlock(target.start).blockNumber() + 1;
             auto *item = sections->item(target.section);
             auto label = target.label;
-            if (!label.startsWith(item->text() + "::"))
+            if (!label.startsWith(item->text() + "."))
                 label += "   —   " + item->text();
             label += QString("   ·   Line %1").arg(line);
             if (item->checkState() != Qt::Checked)
@@ -354,7 +409,11 @@ class ScriptEditor final : public QDialog {
         dirty = true;
         auto *item = new QListWidgetItem(script.name);
         item->setCheckState(script.enabled ? Qt::Checked : Qt::Unchecked);
-        auto *edit = phpEdit(pages);
+        auto *edit = new TsEdit(pages);
+        edit->completions = [this](int position) {
+            definitions.build(collect());
+            return definitions.completions(row(), position);
+        };
         edit->setPlainText(script.source);
         edit->viewport()->setMouseTracking(true);
         edit->viewport()->installEventFilter(this);
@@ -363,7 +422,8 @@ class ScriptEditor final : public QDialog {
         connect(edit, &QPlainTextEdit::textChanged, this, [this] {
             dirty = true;
             clearLink();
-            info("Check syntax or playtest the draft before applying.");
+            info("Checking TypeScript…");
+            diagnostics.start(600);
         });
         pages->insertWidget(i, edit);
         sections->insertItem(i, item);
@@ -371,7 +431,7 @@ class ScriptEditor final : public QDialog {
         showSection();
     }
     void newSection() {
-        insert(row() < 0 ? 0 : row(), {"New section", "<?php\n\n"});
+        insert(row() < 0 ? 0 : row(), {"New section", ""});
         name->setFocus();
         name->selectAll();
     }
@@ -502,12 +562,18 @@ class ScriptEditor final : public QDialog {
         }
         info("No matches found.", true);
     }
-    bool report(ScriptError error) {
+    ScriptError checkDraft() {
+        diagnostics.stop();
+        Project draft = project;
+        draft.scripts = collect();
+        return checkProjectScripts(draft);
+    }
+    bool report(ScriptError error, bool jumpToError = true) {
         if (!error) {
-            info("Syntax OK for all enabled sections.");
+            info("TypeScript OK for all enabled sections and events.");
             return true;
         }
-        if (error.section >= 0 && error.section < sections->count()) {
+        if (jumpToError && error.section >= 0 && error.section < sections->count()) {
             sections->setCurrentRow(error.section);
             gotoLine(error.line);
         }
@@ -515,9 +581,10 @@ class ScriptEditor final : public QDialog {
         return false;
     }
     void preview() {
+        diagnostics.stop();
         Project draft = project;
         draft.scripts = collect();
-        if (report(checkScripts(draft.scripts))) {
+        if (report(checkProjectScripts(draft))) {
             auto error = playtest(this, draft);
             if (error)
                 report(error);
@@ -537,7 +604,7 @@ class ScriptEditor final : public QDialog {
   public:
     ScriptEditor(QWidget *parent, const Project &p, std::function<void(QList<Script>)> commit)
         : QDialog(parent), project(p), apply(std::move(commit)) {
-        setWindowTitle("Script Editor — RPG Make PHP");
+        setWindowTitle("Script Editor — RPG Make TS");
         setObjectName("scriptEditor");
         resize(1000, 676);
         auto *layout = new QVBoxLayout(this);
@@ -575,7 +642,7 @@ class ScriptEditor final : public QDialog {
         pane->setContentsMargins(2, 0, 0, 0);
         auto *bar = new QHBoxLayout;
         pane->addLayout(bar);
-        bar->addWidget(new QLabel("PHP 8.5"));
+        bar->addWidget(new QLabel("TypeScript 5.9"));
         bar->addStretch();
         back = button(bar, "← Back", [this] { goBack(); });
         back->setObjectName("definitionBack");
@@ -583,7 +650,9 @@ class ScriptEditor final : public QDialog {
         back->setToolTip("Return to the previous location (" +
                          QKeySequence("Ctrl+[").toString(QKeySequence::NativeText) + ")");
         button(bar, "Find…", [this] { openFind(false); });
-        button(bar, "Check Syntax", [this] { report(checkScripts(collect())); })->setObjectName("checkPhp");
+        diagnostics.setSingleShot(true);
+        connect(&diagnostics, &QTimer::timeout, this, [this] { report(checkDraft(), false); });
+        button(bar, "Check Types", [this] { report(checkDraft()); })->setObjectName("checkTs");
         auto *play = button(bar, "Playtest", [this] { preview(); });
         play->setIcon(icon("play"));
         auto *findBar = new QHBoxLayout(search);
@@ -609,7 +678,7 @@ class ScriptEditor final : public QDialog {
         footer->addWidget(status, 1);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
-        status->setObjectName("phpStatus");
+        status->setObjectName("tsStatus");
         footer->addWidget(position);
         pane->addLayout(footer);
         split->addWidget(right);
@@ -618,25 +687,26 @@ class ScriptEditor final : public QDialog {
         auto *actions = new QHBoxLayout;
         layout->addLayout(actions);
         button(actions, "New Behaviour", [this] { newBehaviour(); })->setObjectName("newBehaviour");
-        button(actions, "PHP Guide…", [this] {
+        button(actions, "TypeScript Guide…", [this] {
             QMessageBox::information(
-                this, "PHP Guide",
-                "Sections load from top to bottom. Main::start() creates the party and the first scene. "
-                "Main::frame() runs every frame.\n\n"
-                "Check Regeneration and press F12 to see a healing effect. New Behaviour adds a PHP "
-                "class and an instance above Main. Keep the hooks you need. Use $this->disable() to "
-                "pause and $this->remove() to end the effect.\n\n"
+                this, "TypeScript Guide",
+                "Sections load from top to bottom. Main.start() creates the party and the first scene. "
+                "Main.frame() runs every frame.\n\n"
+                "Check Regeneration and press F12 to see a healing effect. New Behaviour adds a TypeScript "
+                "class and an instance above Main. Keep the hooks you need. Use this.disable() to "
+                "pause and this.remove() to end the effect.\n\n"
                 "Try doubling the hero's damage\n"
                 "1. In Game_Actor, change the multiplier in attackDamage from 1 to 2.\n"
                 "2. In Main, remove // from the battle(1); line.\n"
                 "3. Press F12 and Enter to attack. Esc returns to the draft.\n\n"
                 "Game_Player and Game_Map handle movement. Scene_Battle controls turns and rewards. "
                 "Window_Message draws dialogue.\n\n"
-                "Try these in a Script event or after Main::start()\n"
-                "Main::$party->gainGold(25);\nMain::$party->gainItem(1, 2);\n"
-                "Main::$switches->set(1, true);\nMain::$variables->add(1);\n"
-                "message('Hello, ' . Main::$player->actor()->name . '!');\n\n"
-                "Use OK or Apply, then save the project to keep your edits.");
+                "Try these in a Script event or after Main.start()\n"
+                "Main.party.gainGold(25);\nMain.party.gainItem(1, 2);\n"
+                "Main.switches.set(1, true);\nMain.variables.add(1);\n"
+                "message('Hello, ' + Main.player.actor().name + '!');\n\n"
+                "Type a dot for member suggestions. Check Types validates the draft and map events.\n\nUse "
+                "OK or Apply, then save the project to keep your edits.");
         });
         actions->addStretch();
         auto *buttons =
@@ -699,8 +769,8 @@ class ScriptEditor final : public QDialog {
     }
 };
 } // namespace
-QPlainTextEdit *phpEdit(QWidget *parent) {
-    return new PhpEdit(parent);
+QPlainTextEdit *tsEdit(QWidget *parent) {
+    return new TsEdit(parent);
 }
 void editScripts(QWidget *parent, const Project &project, const std::function<void(QList<Script>)> &apply) {
     ScriptEditor dialog(parent, project, apply);

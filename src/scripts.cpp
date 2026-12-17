@@ -1,238 +1,382 @@
 #include "scripts.h"
-#include <QCoreApplication>
+#include <QCache>
+#include <QDeadlineTimer>
+#include <QDebug>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <quickjs.h>
 
-static void initializeRuntime() {
-    static const bool ready = [] {
-        Q_INIT_RESOURCE(runtime);
-        return true;
-    }();
-    Q_UNUSED(ready);
+static void initializeCompiler() {
+    Q_INIT_RESOURCE(compiler);
+    Q_INIT_RESOURCE(runtime);
 }
 
 namespace rpg {
 namespace {
-QString interpreter() {
-#ifdef Q_OS_MACOS
-    QDir bin(QCoreApplication::applicationDirPath());
-    if (bin.dirName() == "MacOS")
-        return bin.absoluteFilePath("../Helpers/php");
-    return bin.absoluteFilePath("runtime/php");
-#else
-    return "php";
-#endif
+// The QuickJS constant expands to a C compound literal on 64-bit targets.
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_CLANG("-Wc99-extensions")
+const JSValue undefinedValue = JS_UNDEFINED;
+QT_WARNING_POP
+
+QString stringValue(JSContext *ctx, JSValueConst value) {
+    size_t length = 0;
+    const auto *data = JS_ToCStringLen(ctx, &length, value);
+    if (!data)
+        return {};
+    auto result = QString::fromUtf8(data, length);
+    JS_FreeCString(ctx, data);
+    return result;
 }
 
-QStringList options(const QTemporaryDir &dir) {
-    return {"-n",
-            "-d",
-            "display_errors=stderr",
-            "-d",
-            "log_errors=0",
-            "-d",
-            "memory_limit=384M",
-            "-d",
-            "allow_url_fopen=0",
-            "-d",
-            "enable_dl=0",
-            "-d",
-            "open_basedir=" + dir.path(),
-            "-d",
-            "disable_functions=exec,system,passthru,shell_exec,proc_open,popen,putenv,mail,"
-            "fsockopen,pfsockopen,stream_socket_client,stream_socket_server,stream_socket_sendto"};
+JSValue logMessage(JSContext *ctx, JSValueConst, int count, JSValueConst *args) {
+    QStringList parts;
+    for (int i = 0; i < count; ++i)
+        parts << stringValue(ctx, args[i]);
+    qInfo().noquote() << parts.join(' ');
+    return undefinedValue;
 }
 
-QString sectionFile(int index) {
-    return QString("section_%1.php").arg(index);
+// Own one QuickJS reference, including on early returns from validation.
+struct Value {
+    JSContext *ctx;
+    JSValue value;
+    Value(JSContext *ctx, JSValue value) : ctx(ctx), value(value) {}
+    Value(const Value &) = delete;
+    Value &operator=(const Value &) = delete;
+    ~Value() { JS_FreeValue(ctx, value); }
+    operator JSValue() const { return value; }
+    Value property(const char *name) const { return {ctx, JS_GetPropertyStr(ctx, value, name)}; }
+    Value at(int i) const { return {ctx, JS_GetPropertyUint32(ctx, value, i)}; }
+    QString text() const { return stringValue(ctx, value); }
+    int length() const {
+        if (JS_IsArray(ctx, value) != 1)
+            return -1;
+        auto size = property("length");
+        int32_t result;
+        return JS_IsNumber(size) && JS_ToInt32(ctx, &result, size) == 0 ? result : -1;
+    }
+};
+
+class Engine {
+    JSRuntime *rt = JS_NewRuntime();
+    QDeadlineTimer deadline{QDeadlineTimer::Forever};
+
+  public:
+    JSContext *ctx;
+    explicit Engine(int megabytes) {
+        JS_SetMemoryLimit(rt, size_t(megabytes) * 1024 * 1024);
+        JS_SetMaxStackSize(rt, 2 * 1024 * 1024);
+        JS_SetInterruptHandler(
+            rt,
+            [](JSRuntime *, void *user) -> int { return static_cast<Engine *>(user)->deadline.hasExpired(); },
+            this);
+        ctx = JS_NewContext(rt);
+    }
+    ~Engine() {
+        JS_FreeContext(ctx);
+        JS_FreeRuntime(rt);
+    }
+    void limit(int milliseconds) { deadline.setRemainingTime(milliseconds); }
+    Value eval(const QByteArray &source, const QByteArray &name) {
+        return {ctx, JS_Eval(ctx, source.constData(), source.size(), name.constData(), JS_EVAL_TYPE_GLOBAL)};
+    }
+    JSValue json(const QJsonObject &object) {
+        const auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
+        return JS_ParseJSON(ctx, bytes.constData(), bytes.size(), "data.json");
+    }
+    QString exception(QString *stack = nullptr) {
+        Value error(ctx, JS_GetException(ctx));
+        if (deadline.hasExpired())
+            return "Script exceeded the time limit.";
+        if (stack && JS_IsObject(error))
+            *stack = error.property("stack").text();
+        auto message = error.text().left(4096);
+        return message.isEmpty() ? "Script execution failed." : message;
+    }
+};
+
+// Only the compiler sees TypeScript's standard library and language service.
+// Keeping this context alive lets it reuse unchanged source files across F11 edits.
+class Compiler : public Engine {
+    QString failure;
+    QCache<QString, QJsonObject> cache{8 * 1024 * 1024};
+
+  public:
+    Compiler() : Engine(384) {
+        initializeCompiler();
+        QDir directory(":/ts");
+        QJsonObject libraries;
+        for (const auto &name : directory.entryList({"*.d.ts"}, QDir::Files)) {
+            QFile file(directory.filePath(name));
+            if (file.open(QIODevice::ReadOnly))
+                libraries.insert(name, QString::fromUtf8(file.readAll()));
+        }
+        Value global(ctx, JS_GetGlobalObject(ctx));
+        JS_SetPropertyStr(ctx, global, "libraries", json(libraries));
+        for (auto path : {":/ts/typescript.js", ":/runtime/compiler.js"}) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                failure = "Missing TypeScript compiler resource.";
+                break;
+            }
+            if (JS_IsException(eval(file.readAll(), path))) {
+                failure = exception();
+                break;
+            }
+        }
+    }
+    QJsonObject request(const QJsonObject &input) {
+        if (!failure.isEmpty())
+            return {{"error", failure}};
+        limit(15000);
+        auto fn = eval("compileRequest", "host");
+        Value arg(ctx, json(input));
+        if (JS_IsException(arg) || JS_IsException(fn))
+            return {{"error", exception()}};
+        Value result(ctx, JS_Call(ctx, fn, undefinedValue, 1, &arg.value));
+        if (JS_IsException(result))
+            return {{"error", exception()}};
+        Value encoded(ctx, JS_JSONStringify(ctx, result, undefinedValue, undefinedValue));
+        if (JS_IsException(encoded))
+            return {{"error", exception()}};
+        return QJsonDocument::fromJson(encoded.text().toUtf8()).object();
+    }
+    QJsonObject compile(const QString &text, int index) {
+        if (auto *cached = cache.object(text))
+            return *cached;
+        auto result = request({{"mode", "emit"}, {"text", text}, {"index", index}});
+        if (result.contains("code"))
+            cache.insert(text, new QJsonObject(result),
+                         int(text.size() + result["code"].toString().size()) + 1);
+        return result;
+    }
+};
+
+Compiler &compiler() {
+    static Compiler instance;
+    return instance;
 }
-ScriptError writeSection(const QTemporaryDir &dir, const Script &script, int index) {
-    QFile file(dir.filePath(sectionFile(index)));
-    auto bytes = script.source.toUtf8();
-    // Keep line numbers identical for event snippets and complete PHP files.
-    if (!bytes.trimmed().startsWith("<?php"))
-        bytes.prepend("<?php ");
-    if (!dir.isValid() || !file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() ||
-        !file.flush())
-        return {"Could not prepare the PHP section. " + file.errorString(), index, 1, {}};
+
+struct Source {
+    int section;
+    QString origin;
+    QJsonArray lines;
+    ScriptError error(const QString &message, int line) const {
+        return {message, section, qMax(1, line - int(!origin.isEmpty())), origin};
+    }
+};
+QString wrapEvent(const QString &key, const QString &code) {
+    return "eventScripts[\"" + key + "\"] = function () {\n" + code + "\n};";
+}
+
+template <class F> ScriptError eachEvent(const Project &p, F visit) {
+    for (auto map = p.maps.cbegin(); map != p.maps.cend(); ++map) {
+        for (auto event = map->events.cbegin(); event != map->events.cend(); ++event) {
+            for (int i = 0; i < event->commands.size(); ++i) {
+                const auto &command = event->commands[i];
+                if (command.type != CommandType::Script)
+                    continue;
+                const auto key = QString("%1/%2/%3").arg(map.key()).arg(event.key() + 1).arg(i);
+                const auto label =
+                    QString("Event %1 on %2, command %3").arg(event->name, map->name).arg(i + 1);
+                if (auto error = visit(label, wrapEvent(key, command.text)))
+                    return error;
+            }
+        }
+    }
     return {};
+}
+ScriptError check(const QList<Script> &scripts, const QList<Script> &events) {
+    QJsonArray sources;
+    for (auto &s : scripts)
+        sources.append(s.enabled ? QJsonValue(s.source) : QJsonValue());
+    for (auto &s : events)
+        sources.append(s.source);
+    const auto result = compiler().request({{"mode", "check"}, {"sources", sources}});
+    if (!result.contains("error"))
+        return {};
+    int index = result["index"].toInt(-1);
+    Source origin{index, {}, {}};
+    if (index >= scripts.size())
+        origin = {-1, events.value(index - scripts.size()).name, {}};
+    return origin.error(result["error"].toString(), result["line"].toInt(1));
 }
 } // namespace
 
 QString ScriptError::describe(const QList<Script> &scripts) const {
     QString label = section >= 0 && section < scripts.size() ? scripts[section].name
-                    : origin.isEmpty()                       ? QString("PHP")
+                    : origin.isEmpty()                       ? QString("TypeScript")
                                                              : origin;
     return QString("%1, line %2\n%3").arg(label).arg(line).arg(message);
 }
 
-void PhpSession::stop() {
-    if (worker.state() != QProcess::NotRunning) {
-        worker.kill();
-        worker.waitForFinished(1000);
+struct ScriptSession::Impl : Engine {
+    QList<Source> sources;
+    JSValue frame = undefinedValue;
+    Impl() : Engine(192) {}
+    ~Impl() {
+        limit(2000);
+        eval("if (typeof Behaviour !== 'undefined') Behaviour.removeAll();", "shutdown");
+        JS_FreeValue(ctx, frame);
     }
-}
-PhpSession::~PhpSession() {
-    worker.closeWriteChannel();
-    if (worker.state() != QProcess::NotRunning && !worker.waitForFinished(100))
-        stop();
-}
 
-ScriptError PhpSession::request(const QJsonObject &input, QJsonObject &result) {
-    const int index = input.value("index").toInt(-1);
-    if (!failure.isEmpty())
-        return {failure, index, 1, {}};
-    auto fail = [&](QString message) {
-        failure = message;
-        stop();
-        return ScriptError{message, index, 1, {}};
-    };
-    if (!started) {
-        initializeRuntime();
-        if (!dir.isValid() || !QFile::copy(":/runtime/worker.php", dir.filePath("worker.php")))
-            return fail("Could not prepare the PHP runtime.");
-        worker.setWorkingDirectory(dir.path());
-        QProcessEnvironment environment;
-        environment.insert("TMPDIR", dir.path());
-        worker.setProcessEnvironment(environment);
-        worker.start(interpreter(), options(dir) << "worker.php");
-        if (!worker.waitForStarted(3000))
-            return fail("Could not start PHP. " + worker.errorString());
-        started = true;
-    }
-    if (worker.state() != QProcess::Running)
-        return fail("PHP stopped unexpectedly.");
-    auto bytes = QJsonDocument(input).toJson(QJsonDocument::Compact) + '\n';
-    if (worker.write(bytes) != bytes.size())
-        return fail("Could not send the request to PHP.");
-    QElapsedTimer timer;
-    timer.start();
-    const int timeout = input.contains("project") ? 15000 : 2000;
-    while (!worker.canReadLine()) {
-        const int remaining = timeout - int(timer.elapsed());
-        if (remaining <= 0 || !worker.waitForReadyRead(remaining)) {
-            if (worker.canReadLine())
-                break;
-            if (worker.state() == QProcess::NotRunning)
-                return fail("PHP stopped unexpectedly. " +
-                            QString::fromUtf8(worker.readAllStandardError().left(2048)));
-            return fail("PHP exceeded the time limit.");
+    ScriptError runtimeError() {
+        QString stack;
+        const auto message = exception(&stack);
+        static const QRegularExpression location(R"(script_(\d+)\.js:(\d+))");
+        const auto match = location.match(stack);
+        const int file = match.captured(1).toInt();
+        if (match.hasMatch() && file < sources.size()) {
+            const auto &source = sources.at(file);
+            int line = match.captured(2).toInt();
+            return source.error(message, source.lines.at(line - 1).toInt(line));
         }
+        return {message, -1, 1, {}};
     }
-    result = QJsonDocument::fromJson(worker.readLine()).object();
-    if (result.contains("error"))
-        return {result["error"].toString(), result["index"].toInt(index), qMax(1, result["line"].toInt()),
-                result["origin"].toString()};
-    if (result.isEmpty())
-        return fail("Invalid PHP response.");
-    return {};
-}
+    ScriptError load(const QString &text, int index, QString origin = {}) {
+        if (text.trimmed().isEmpty())
+            return {};
+        auto output = compiler().compile(text, index);
+        Source source{index, origin, output["lines"].toArray()};
+        if (!output.contains("code"))
+            return source.error(output["error"].toString("TypeScript compilation failed."),
+                                output["line"].toInt(1));
+        auto name = "script_" + QByteArray::number(sources.size()) + ".js";
+        sources.append(source);
+        limit(2000);
+        if (JS_IsException(eval(output["code"].toString().toUtf8(), name)))
+            return runtimeError();
+        return {};
+    }
+    Value keys(const QStringList &keys) {
+        auto array = JS_NewArray(ctx);
+        for (int i = 0; i < keys.size(); ++i)
+            JS_SetPropertyUint32(ctx, array, i, JS_NewString(ctx, keys[i].toUtf8().constData()));
+        return {ctx, array};
+    }
+    ScriptError tick(Frame &out, const QStringList &pressed, const QStringList &held) {
+        out = {};
+        limit(2000);
+        if (JS_IsUndefined(frame)) {
+            auto callback = eval("(pressed, held) => Main.frame(pressed, held)", "frame");
+            if (JS_IsException(callback))
+                return runtimeError();
+            frame = JS_DupValue(ctx, callback);
+        }
+        auto taps = keys(pressed), down = keys(held);
+        JSValue args[] = {taps, down};
+        Value result(ctx, JS_Call(ctx, frame, undefinedValue, 2, args));
+        if (JS_IsException(result))
+            return runtimeError();
+        if (JS_IsNull(result)) {
+            out.finished = true;
+            return {};
+        }
+        const int count = result.length();
+        if (count < 0 || count > 8192)
+            return {"Main.frame must return up to 8192 draw commands or null.", -1, 1, {}};
+        qsizetype bytes = 0;
+        for (int i = 0; i < count; ++i) {
+            auto row = result.at(i);
+            if (JS_IsException(row))
+                return runtimeError();
+            const int size = row.length();
+            if (size < 1 || size > 16)
+                return {"Invalid draw command.", -1, 1, {}};
+            QJsonArray command;
+            for (int j = 0; j < size; ++j) {
+                auto field = row.at(j);
+                if (JS_IsException(field))
+                    return runtimeError();
+                if (JS_IsString(field)) {
+                    const auto text = field.text();
+                    auto length = text.toUtf8().size();
+                    bytes += length;
+                    if (length > 4096 || bytes > 1048576)
+                        return {"Too much text in one frame.", -1, 1, {}};
+                    command.append(text);
+                } else if (JS_IsNumber(field)) {
+                    double number;
+                    if (JS_ToFloat64(ctx, &number, field) != 0 || !qIsFinite(number))
+                        return {"Invalid draw coordinate.", -1, 1, {}};
+                    command.append(number);
+                } else {
+                    return {"Draw arguments must be numbers or strings.", -1, 1, {}};
+                }
+            }
+            out.draws.append(command);
+        }
+        return {};
+    }
+};
 
-ScriptError PhpSession::start(const Project &p) {
-    QJsonObject result;
-    if (auto error = request({{"project", runtimeData(p)}}, result))
+ScriptSession::ScriptSession() : impl(std::make_unique<Impl>()) {}
+ScriptSession::~ScriptSession() = default;
+ScriptError ScriptSession::start(const Project &p) {
+    auto &vm = *impl;
+    Value global(vm.ctx, JS_GetGlobalObject(vm.ctx));
+    auto console = JS_NewObject(vm.ctx);
+    JS_SetPropertyStr(vm.ctx, console, "log", JS_NewCFunction(vm.ctx, logMessage, "log", 1));
+    JS_SetPropertyStr(vm.ctx, global, "console", console);
+    auto data = vm.json(runtimeData(p));
+    if (JS_IsException(data) || JS_SetPropertyStr(vm.ctx, global, "dataProject", data) < 0 ||
+        JS_SetPropertyStr(vm.ctx, global, "eventScripts", JS_NewObject(vm.ctx)) < 0)
+        return vm.runtimeError();
+    if (auto error =
+            eachEvent(p, [&](const QString &label, const QString &text) { return vm.load(text, -1, label); }))
         return error;
     for (int i = 0; i < p.scripts.size(); ++i)
         if (auto error = run(p.scripts[i], i))
             return error;
     return {};
 }
-ScriptError PhpSession::run(const Script &script, int index) {
-    if (!script.enabled || script.source.trimmed().isEmpty())
-        return {};
-    if (auto error = writeSection(dir, script, index))
-        return error;
-    QJsonObject result;
-    return request({{"index", index}}, result);
+ScriptError ScriptSession::run(const Script &script, int index) {
+    return script.enabled ? impl->load(script.source, index) : ScriptError{};
 }
-ScriptError PhpSession::frame(Frame &out, const QStringList &pressed, const QStringList &held) {
-    QJsonObject result;
-    if (auto error = request(
-            {{"pressed", QJsonArray::fromStringList(pressed)}, {"held", QJsonArray::fromStringList(held)}},
-            result))
-        return error;
-    out.finished = result["finished"].toBool();
-    out.draws = result["draws"].toArray();
-    return {};
+ScriptError ScriptSession::frame(Frame &out, const QStringList &pressed, const QStringList &held) {
+    return impl->tick(out, pressed, held);
 }
-bool DefinitionIndex::build(const QList<Script> &scripts) {
-    links.clear();
-    initializeRuntime();
-    QTemporaryDir dir;
-    if (!dir.isValid() || !QFile::copy(":/runtime/definitions.php", dir.filePath("definitions.php")))
-        return false;
-    QJsonArray sources;
-    for (const auto &script : scripts)
+
+void DefinitionIndex::build(const QList<Script> &scripts) {
+    sources = {};
+    for (auto &script : scripts)
         sources.append(script.source);
-    QProcess php;
-    php.setWorkingDirectory(dir.path());
-    php.start(interpreter(), options(dir) << "definitions.php");
-    php.write(QJsonDocument(sources).toJson(QJsonDocument::Compact));
-    php.closeWriteChannel();
-    if (!php.waitForFinished(2000)) {
-        php.kill();
-        php.waitForFinished();
-        return false;
-    }
-    auto result = QJsonDocument::fromJson(php.readAllStandardOutput());
-    if (php.exitStatus() != QProcess::NormalExit || php.exitCode() != 0 || !result.isArray())
-        return false;
-    for (auto item : result.array()) {
-        auto row = item.toArray();
-        ScriptLink link{row.at(1).toInt(), row.at(2).toInt(), {}};
-        for (auto entry : row.at(3).toArray()) {
-            auto target = entry.toArray();
-            link.targets.append(
-                {target.at(0).toInt(), target.at(1).toInt(), target.at(2).toInt(), target.at(3).toString()});
-        }
-        links.insert({row.at(0).toInt(), link.start}, link);
-    }
-    return true;
 }
 ScriptLink DefinitionIndex::at(int section, int position) const {
-    auto it = links.upperBound({section, position});
-    if (it != links.cbegin()) {
-        --it;
-        if (it.key().first == section && position < it->start + it->length)
-            return it.value();
+    const auto result = compiler().request(
+        {{"mode", "definition"}, {"sources", sources}, {"index", section}, {"position", position}});
+    ScriptLink link{result["start"].toInt(), result["length"].toInt(), {}};
+    for (auto entry : result["targets"].toArray()) {
+        auto target = entry.toArray();
+        link.targets.append(
+            {target.at(0).toInt(), target.at(1).toInt(), target.at(2).toInt(), target.at(3).toString()});
     }
-    return {};
+    return link;
+}
+QStringList DefinitionIndex::completions(int section, int position) const {
+    const auto result = compiler().request(
+        {{"mode", "complete"}, {"sources", sources}, {"index", section}, {"position", position}});
+    QStringList names;
+    for (auto name : result["names"].toArray())
+        names.append(name.toString());
+    return names;
 }
 
 ScriptError checkScripts(const QList<Script> &scripts) {
-    QTemporaryDir dir;
-    QStringList files;
-    for (int i = 0; i < scripts.size(); ++i) {
-        if (!scripts[i].enabled || scripts[i].source.trimmed().isEmpty())
-            continue;
-        if (auto error = writeSection(dir, scripts[i], i))
-            return error;
-        files << sectionFile(i);
-    }
-    if (files.isEmpty())
-        return {};
-    QProcess lint;
-    lint.setWorkingDirectory(dir.path());
-    lint.setProcessChannelMode(QProcess::MergedChannels);
-    lint.start(interpreter(), options(dir) << "-l" << files);
-    if (!lint.waitForStarted(3000))
-        return {"Could not start PHP. " + lint.errorString(), -1, 1, {}};
-    if (!lint.waitForFinished(5000)) {
-        lint.kill();
-        lint.waitForFinished();
-        return {"PHP syntax check exceeded the time limit.", -1, 1, {}};
-    }
-    if (lint.exitStatus() == QProcess::NormalExit && lint.exitCode() == 0)
-        return {};
-    const auto diagnostics = QString::fromUtf8(lint.readAll());
-    static const QRegularExpression location(
-        R"php(([^\r\n]+) in [^\r\n]*section_(\d+)\.php on line (\d+))php");
-    auto match = location.match(diagnostics);
-    if (match.hasMatch())
-        return {match.captured(1), match.captured(2).toInt(), match.captured(3).toInt(), {}};
-    return {"PHP syntax check failed. " + diagnostics.right(1024), -1, 1, {}};
+    return check(scripts, {});
+}
+ScriptError checkEventScript(const QList<Script> &scripts, const QString &source) {
+    return check(scripts, {{"Event script", wrapEvent("preview", source)}});
+}
+ScriptError checkProjectScripts(const Project &p) {
+    QList<Script> events;
+    eachEvent(p, [&](const QString &label, const QString &text) {
+        events.append({label, text});
+        return ScriptError{};
+    });
+    return check(p.scripts, events);
 }
 } // namespace rpg

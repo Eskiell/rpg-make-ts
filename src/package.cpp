@@ -1,4 +1,4 @@
-#include "project.h"
+#include "scripts.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -11,6 +11,10 @@ bool packageGame(const Project &p, const QString &folder, QString &error) {
     const QFileInfo destination(folder);
     if (destination.exists() || destination.isSymLink() || destination.fileName().isEmpty()) {
         error = "Choose a new folder name. Existing folders and files are left unchanged.";
+        return false;
+    }
+    if (auto issue = checkProjectScripts(p)) {
+        error = issue.describe(p.scripts);
         return false;
     }
     QDir dir(QCoreApplication::applicationDirPath());

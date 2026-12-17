@@ -79,7 +79,7 @@ void storage() {
     CHECK(saved.open(QIODevice::ReadOnly));
     const auto json = QJsonDocument::fromJson(saved.readAll()).object();
     saved.close();
-    CHECK(json["format"] == "RPG Make PHP 1" && json["language"] == "php");
+    CHECK(json["format"] == "RPG Make TS 1" && json["language"] == "typescript");
     auto writeProject = [&](const QJsonObject &object) {
         CHECK(saved.open(QIODevice::WriteOnly));
         auto bytes = QJsonDocument(object).toJson();
@@ -145,24 +145,24 @@ void storage() {
     invalid.close();
     CHECK(!loadProject(path, error));
 }
-void requirePhp(const ScriptError &error) {
+void requireScript(const ScriptError &error) {
     if (error)
-        throw std::runtime_error(QString("PHP section %1, line %2: %3")
+        throw std::runtime_error(QString("TypeScript section %1, line %2: %3")
                                      .arg(error.section)
                                      .arg(error.line)
                                      .arg(error.message)
                                      .toStdString());
 }
 struct TestGame {
-    PhpSession php;
-    explicit TestGame(const Project &p) { requirePhp(php.start(p)); }
-    void execute(const QString &code) { requirePhp(php.run({"Test", code}, -1)); }
+    ScriptSession vm;
+    explicit TestGame(const Project &p) { requireScript(vm.start(p)); }
+    void execute(const QString &code) { requireScript(vm.run({"Test", code}, -1)); }
     void expect(const QString &condition) {
-        execute("if (!(" + condition + ")) throw new Exception('Failed assertion " + condition + "');");
+        execute("if (!(" + condition + ")) throw new Error('Failed assertion " + condition + "');");
     }
     Frame tick(const QString &key = {}) {
         Frame frame;
-        requirePhp(php.frame(frame, key.isEmpty() ? QStringList() : QStringList{key}));
+        requireScript(vm.frame(frame, key.isEmpty() ? QStringList() : QStringList{key}));
         return frame;
     }
     bool shows(const QString &key, const QByteArray &text) {
@@ -188,7 +188,7 @@ void trees() {
     map.set(1, {27, 14}, 0);
     map.set(1, {27, 15}, 24);
     TestGame game(p);
-    game.expect("!Main::$map->passable(27, 14) && !Main::$map->passable(27, 15)");
+    game.expect("!Main.map.passable(27, 14) && !Main.map.passable(27, 15)");
     auto walk = [&](QString key) {
         game.tick(key);
         for (int i = 0; i < 8; ++i)
@@ -196,11 +196,11 @@ void trees() {
         return game.tick();
     };
     const auto frame = walk("right");
-    game.expect("Main::$player->x === 9 && Main::$player->y === 2");
+    game.expect("Main.player.x === 9 && Main.player.y === 2");
     walk("down");
-    game.expect("Main::$player->y === 3");
+    game.expect("Main.player.y === 3");
     walk("down");
-    game.expect("Main::$player->y === 3 && Main::$party->steps === 2");
+    game.expect("Main.player.y === 3 && Main.party.steps === 2");
 
     auto render = [](const Project &project, const Frame &commands) {
         QImage image(640, 480, QImage::Format_ARGB32_Premultiplied);
@@ -280,25 +280,25 @@ void atmosphere() {
     CHECK(outdoors != render(first, 1));
     if (!out.isEmpty())
         CHECK(outdoors.save(out + "/fog.png"));
-    game.execute("Main::$map->setFog(0); Main::$map->setParticles('none');");
+    game.execute("Main.map.setFog(0); Main.map.setParticles('none');");
     const auto clear = game.tick();
     CHECK(render(clear, 0) == render(clear, 1));
     for (const auto &kind : MapEffects::Presets.mid(1)) {
-        game.execute("Main::$map->setParticles('" + kind + "', 80, -12, 120);");
+        game.execute("Main.map.setParticles('" + kind + "', 80, -12, 120);");
         auto frame = game.tick();
         CHECK(frame.draws.at(0).toArray().at(8) == kind);
         CHECK(render(frame, 0) != render(frame, 1));
     }
-    game.execute("Main::$player->transfer(2, 9, 11, 'wipe', 450);");
+    game.execute("Main.player.transfer(2, 9, 11, 'wipe', 450);");
     auto second = game.tick();
     command = second.draws.at(0).toArray();
     CHECK(command.at(12) == "wipe" && command.at(13) == 450 && command.at(8) == "none");
     CHECK(game.tick().draws.at(0).toArray().at(12) == "iris");
-    game.execute("Main::$player->transfer(1, 6, 8);");
+    game.execute("Main.player.transfer(1, 6, 8);");
     command = game.tick().draws.at(0).toArray();
     CHECK(command.at(12) == "crossfade" && command.at(8) == "leaves");
     game.tick("up");
-    game.expect("Main::$map->mapId === 2");
+    game.expect("Main.map.mapId === 2");
     CHECK(game.tick().draws.at(0).toArray().at(12) == "iris");
     const auto indoors = render(second, 0);
     for (const auto &mode : MapEffects::Transitions.mid(1)) {
@@ -336,57 +336,57 @@ void atmosphere() {
             during.save(out + "/entry-wipe.png");
         w->reject();
     });
-    requirePhp(playtest(nullptr, project));
+    requireScript(playtest(nullptr, project));
     CHECK(entered);
 }
 void gameplay() {
     TestGame run(Project::sample());
-    run.expect("Main::$player->x == 12 && Main::$player->y == 12");
-    run.expect("!Main::$map->passable(23, 7) && Main::$map->passable(23, 11)");
+    run.expect("Main.player.x == 12 && Main.player.y == 12");
+    run.expect("!Main.map.passable(23, 7) && Main.map.passable(23, 11)");
     run.tick("up");
     for (int i = 0; i < 9; ++i)
         run.tick();
     run.tick("right");
-    run.expect("Main::$player->x == 13 && Main::$player->y == 11 && Main::$party->steps == 2");
+    run.expect("Main.player.x == 13 && Main.player.y == 11 && Main.party.steps == 2");
     CHECK(run.shows("return", "The lanterns"));
     CHECK(run.shows("return", "If you need to rest"));
     run.tick("return");
-    run.expect("!Main::$message->visible()");
+    run.expect("!Main.message.visible()");
     CHECK(run.shows("return", "Welcome back, Rowan!"));
     run.tick("return");
     run.tick("return");
-    run.execute("Main::$player->moveTo(6, 8);");
+    run.execute("Main.player.moveTo(6, 8);");
     run.tick("up");
-    run.expect("Main::$map->mapId == 2 && Main::$player->x == 9 && Main::$player->y == 11");
+    run.expect("Main.map.mapId == 2 && Main.player.x == 9 && Main.player.y == 11");
     run.tick("down");
-    run.expect("Main::$map->mapId == 1 && Main::$player->x == 6 && Main::$player->y == 8");
-    run.execute("Main::$player->moveTo(9, 11);");
+    run.expect("Main.map.mapId == 1 && Main.player.x == 6 && Main.player.y == 8");
+    run.execute("Main.player.moveTo(9, 11);");
     run.tick("up");
     CHECK(run.shows("return", "Received Elixir"));
-    run.expect("Main::$party->itemNumber(2) == 1 && !Main::$map->eventAt(9, 10)");
+    run.expect("Main.party.itemNumber(2) == 1 && !Main.map.eventAt(9, 10)");
     run.tick("return");
-    run.execute("Main::$player->moveTo(34, 11);");
+    run.execute("Main.player.moveTo(34, 11);");
     run.tick("right");
-    run.expect("Main::$map->mapId == 3 && Main::$player->x == 1 && Main::$player->y == 9");
-    run.expect("!Main::$map->eventAt(17, 9)");
-    run.execute("Main::$player->moveTo(8, 9);");
+    run.expect("Main.map.mapId == 3 && Main.player.x == 1 && Main.player.y == 9");
+    run.expect("!Main.map.eventAt(17, 9)");
+    run.execute("Main.player.moveTo(8, 9);");
     CHECK(run.shows("right", "Forest slime"));
-    run.expect("Main::$scene instanceof Scene_Battle && Main::$scene->enemy->hp == 32");
+    run.expect("Main.scene instanceof Scene_Battle && Main.scene.enemy.hp == 32");
     run.tick("return");
-    run.expect("Main::$scene->enemy->hp == 20 && Main::$player->actor()->hp == 45");
+    run.expect("Main.scene.enemy.hp == 20 && Main.player.actor().hp == 45");
     CHECK(run.shows("i", "Inventory"));
     run.tick("down");
     run.tick("return");
-    run.expect("Main::$party->itemNumber(2) == 0 && Main::$player->actor()->hp == 45");
+    run.expect("Main.party.itemNumber(2) == 0 && Main.player.actor().hp == 45");
     run.tick("return");
     CHECK(run.shows("return", "Received 12 gold"));
-    run.expect("Main::$party->gold == 12 && Main::$scene instanceof Scene_Map && !Main::$switches->get(1)");
+    run.expect("Main.party.gold == 12 && Main.scene instanceof Scene_Map && !Main.switches.get(1)");
     run.tick("return");
-    run.expect("Main::$map->eventAt(17, 9) && !Main::$map->eventAt(9, 9)");
-    run.execute("Main::$player->moveTo(1, 9);");
+    run.expect("Main.map.eventAt(17, 9) && !Main.map.eventAt(9, 9)");
+    run.execute("Main.player.moveTo(1, 9);");
     run.tick("left");
-    run.expect("Main::$map->mapId == 1 && Main::$player->x == 34 && Main::$player->y == 11");
-    run.execute("Main::$player->actor()->hp = 0;");
+    run.expect("Main.map.mapId == 1 && Main.player.x == 34 && Main.player.y == 11");
+    run.execute("Main.player.actor().hp = 0;");
     CHECK(run.shows("", "Game Over"));
     CHECK(run.tick("return").finished);
 }
@@ -394,124 +394,136 @@ void scripting() {
     auto p = Project::sample();
     CHECK(!checkScripts(p.scripts));
     p.scripts.append(Script{"Disabled", "function bad syntax !!!", false});
-    p.scripts.append(Script{"Test", R"php(<?php
-echo "Test output must not corrupt the host protocol";
-Main::$party->gainGold(42);
-Main::$switches->set(3, true);
-Main::$player->actor()->changeHp(-12);
-$name = Main::$player->actor()->name;
-$map = Main::$map->mapId;
-$gold = Main::$party->gold;
-message("Hero $name at $map has $gold gold");
-Main::$party->gainItem(2);
-Main::$player->transfer(2, 9, 11);
+    p.scripts.append(Script{"Test", R"ts(
+interface Profile { name: string; }
+Main.party.gainGold(42);
+Main.switches.set(3, true);
+Main.player.actor().changeHp(-12);
+const profile: Profile = Main.player.actor();
+console.log("Actor", profile.name);
+const mapId: number = Main.map.mapId;
+const gold: number = Main.party.gold;
+message("Hero " + profile.name + " at " + mapId + " has " + gold + " gold");
+Main.party.gainItem(2);
+Main.player.transfer(2, 9, 11);
 battle(1);
-)php"});
+)ts"});
     CHECK(!checkScripts(p.scripts));
     TestGame game(p);
-    game.expect("PHP_VERSION_ID >= 80300 && Main::$party->gold == 42 && Main::$switches->get(3) && "
-                "Main::$player->actor()->hp == 38");
+    game.expect("Main.party.gold == 42 && Main.switches.get(3) && "
+                "Main.player.actor().hp == 38");
     CHECK(game.shows("", "Hero Rowan at 1 has 42 gold"));
     game.tick("return");
-    game.expect("Main::$party->itemNumber(2) == 1 && Main::$map->mapId == 2 && Main::$scene->enemy->id == 1");
-    p.scripts = {{"Broken", "$x = 1;\n$y = );"}};
+    game.expect("Main.party.itemNumber(2) == 1 && Main.map.mapId == 2 && Main.scene.enemy.id == 1");
+    auto invalidType = p.scripts;
+    invalidType.append(Script{"Type error", "const damage: number = 'oops';"});
+    auto diagnostic = checkScripts(invalidType);
+    CHECK(diagnostic && diagnostic.section == invalidType.size() - 1 &&
+          diagnostic.message.contains("TS2322"));
+    CHECK(!checkEventScript(p.scripts, "const n: number = 5; reward(n);"));
+    auto eventError = checkEventScript(p.scripts, "const n = 'bad';\nreward(n);");
+    CHECK(eventError && eventError.line == 2 && eventError.origin == "Event script");
+    p.scripts = {{"Broken", "let x = 1;\nlet y = );"}};
     auto error = checkScripts(p.scripts);
-    CHECK(error && error.section == 0 && error.line == 2 && error.message.contains("Parse error"));
-    p.scripts = {{"Helper", "function badMethod() {\n  throw new Exception('oops');\n}"},
+    CHECK(error && error.section == 0 && error.line == 2 && error.message.startsWith("TS"));
+    p.scripts = {{"Helper", "function badMethod() {\n  throw new Error('oops');\n}"},
                  {"Start", "badMethod();"}};
-    PhpSession runtime;
+    ScriptSession runtime;
     error = runtime.start(p);
     CHECK(error && error.section == 0 && error.line == 2);
     p.scripts = {{"Loop", "while (true) {}"}};
     CHECK(!checkScripts(p.scripts));
-    PhpSession timed;
+    ScriptSession timed;
     CHECK(timed.start(p).message.contains("time limit"));
     p.scripts.clear();
     TestGame empty(p);
     Frame f;
-    CHECK(empty.php.frame(f).message.contains("Main"));
-    p.scripts = {{"Custom", R"php(class Main {
-  public static function frame(array $pressed, array $held): ?array {
-    if (in_array('esc', $held)) return null;
-    if (!$pressed) throw new Exception('custom frame error');
-    return [['text', 0, 0, 640, 40, $pressed[0], 15, 'center', '#ffffff']];
+    CHECK(empty.vm.frame(f).message.contains("Main"));
+    p.scripts = {{"Custom", R"ts(class Main {
+  static frame(pressed: string[], held: string[]) {
+    if (held.includes('esc')) return null;
+    if (!pressed.length) throw new Error('custom frame error');
+    return [['text', 0, 0, 640, 40, pressed[0], 15, 'center', '#ffffff']];
   }
-})php"}};
+})ts"}};
     TestGame custom(p);
     CHECK(custom.shows("test-key", "test-key"));
-    requirePhp(custom.php.frame(f, {}, {"esc"}));
+    requireScript(custom.vm.frame(f, {}, {"esc"}));
     CHECK(f.finished);
-    error = custom.php.frame(f);
+    error = custom.vm.frame(f);
     CHECK(error && error.section == 0 && error.line == 4);
+    custom.execute("Main.frame = () => Array(8193).fill([]);");
+    CHECK(custom.vm.frame(f).message.contains("8192"));
+    custom.execute("Main.frame = () => [['text', {}]];");
+    CHECK(custom.vm.frame(f).message.contains("numbers or strings"));
     p = Project::sample();
     p.maps[1].events[p.maps[1].key({14, 11})].commands[0].text =
-        "$n = 1;\nthrow new Exception('event error');";
+        "const n: number = 1;\nthrow new Error('event error');";
     TestGame brokenEvent(p);
-    brokenEvent.execute("Main::$player->moveTo(13,11);");
+    brokenEvent.execute("Main.player.moveTo(13,11);");
     brokenEvent.tick("right");
-    error = brokenEvent.php.frame(f, {"return"});
+    error = brokenEvent.vm.frame(f, {"return"});
     CHECK(error && error.origin.startsWith("Event ") && error.line == 2);
 }
 void behaviours() {
     auto p = Project::sample();
     CHECK(p.scripts.first().name == "Behaviour" && p.scripts.last().name == "Main");
     CHECK(p.scripts[1].name == "Regeneration" && !p.scripts[1].enabled);
-    p.scripts.insert(p.scripts.size() - 1, Script{"Probe", R"php(<?php
+    p.scripts.insert(p.scripts.size() - 1, Script{"Probe", R"ts(
 class Probe extends Behaviour {
-    public static array $log = [];
-    public function __construct(private string $id) { parent::__construct(); }
-    public function start() {
-        Main::$player->actor();
-        self::$log[] = "start$this->id";
+    static log: string[] = [];
+    constructor(private id: string) { super(); }
+    start() {
+        Main.player.actor();
+        Probe.log.push("start" + this.id);
     }
-    public function onEnable() { self::$log[] = "enable$this->id"; }
-    public function update() { self::$log[] = "update$this->id"; }
-    public function lateUpdate() { self::$log[] = "late$this->id"; }
-    public function draw() { self::$log[] = "draw$this->id"; }
-    public function onDisable() { self::$log[] = "disable$this->id"; }
-    public function destroy() { self::$log[] = "destroy$this->id"; }
+    onEnable() { Probe.log.push("enable" + this.id); }
+    update() { Probe.log.push("update" + this.id); }
+    lateUpdate() { Probe.log.push("late" + this.id); }
+    draw() { Probe.log.push("draw" + this.id); }
+    onDisable() { Probe.log.push("disable" + this.id); }
+    destroy() { Probe.log.push("destroy" + this.id); }
 }
-$a = new Probe('A');
+const a = new Probe('A');
 new Probe('B');
-$a->disable();
-)php"});
+a.disable();
+)ts"});
     TestGame game(p);
-    game.expect(R"(!class_exists("Regeneration") && !$a->isEnabled())");
+    game.expect(R"(typeof Regeneration === "undefined" && !a.isEnabled())");
     auto log = [&](QString expected) {
-        game.expect("Probe::$log === [" + expected + "]");
-        game.execute("Probe::$log = [];");
+        game.expect("JSON.stringify(Probe.log) === JSON.stringify([" + expected + "])");
+        game.execute("Probe.log = [];");
     };
     log("");
     game.tick();
     log(R"("startB","enableB","updateB","lateB","drawB")");
-    game.execute("$a->enable();");
+    game.execute("a.enable();");
     game.tick("i");
     log(R"("startA","enableA","updateA","updateB","lateA","lateB","drawA","drawB")");
-    game.execute("$a->disable(); $a->disable(); $a->enable();");
+    game.execute("a.disable(); a.disable(); a.enable();");
     game.tick("esc");
     log(R"("disableA","enableA","updateA","updateB","lateA","lateB","drawA","drawB")");
-    game.execute("$a->remove(); $a->remove(); $a->enable();");
-    game.expect("!$a->isEnabled()");
+    game.execute("a.remove(); a.remove(); a.enable();");
+    game.expect("!a.isEnabled()");
     game.tick();
     log(R"("disableA","destroyA","updateB","lateB","drawB")");
     CHECK(game.tick("esc").finished);
     log(R"("disableB","destroyB")");
 
     // A new instance must wait for the next frame. Removed instances skip all remaining hooks.
-    game.execute(R"php(
+    game.execute(R"ts(
 new class extends Behaviour {
-    public function update() {
-        global $target;
-        $target->remove();
+    update() {
+        target.remove();
         new Probe('D');
-        $this->remove();
+        this.remove();
     }
-    public function lateUpdate() { throw new Exception('Removed object updated'); }
-    public function draw() { throw new Exception('Removed object drawn'); }
+    lateUpdate() { throw new Error('Removed object updated'); }
+    draw() { throw new Error('Removed object drawn'); }
 };
-$target = new Probe('C');
-Main::start();
-)php");
+const target = new Probe('C');
+Main.start();
+)ts");
     game.tick();
     log(R"("startC","enableC","disableC","destroyC")");
     game.tick();
@@ -520,54 +532,54 @@ Main::start();
     p.scripts[1].enabled = true;
     p.scripts.removeAt(p.scripts.size() - 2);
     TestGame healing(p);
-    healing.execute("Main::$player->actor()->changeHp(-20);");
+    healing.execute("Main.player.actor().changeHp(-20);");
     for (int i = 0; i < 59; ++i)
         healing.tick();
-    healing.expect("Main::$player->actor()->hp === 30");
+    healing.expect("Main.player.actor().hp === 30");
     CHECK(healing.shows("", "Regen +5 HP"));
-    healing.expect("Main::$player->actor()->hp === 35");
-    healing.execute("Main::$player->actor()->hp = 0;");
+    healing.expect("Main.player.actor().hp === 35");
+    healing.execute("Main.player.actor().hp = 0;");
     CHECK(!healing.shows("", "Regen +5 HP"));
-    healing.expect("Main::$player->actor()->dead() && Main::$scene instanceof Scene_Gameover");
+    healing.expect("Main.player.actor().dead() && Main.scene instanceof Scene_Gameover");
 
-    p.scripts.append(Script{"Broken hook", R"php(new class extends Behaviour {
-    public function lateUpdate(): void {
-        throw new Exception('late error');
+    p.scripts.append(Script{"Broken hook", R"ts(new class extends Behaviour {
+    lateUpdate(): void {
+        throw new Error('late error');
     }
-};)php"});
+};)ts"});
     TestGame broken(p);
     Frame f;
-    auto error = broken.php.frame(f);
+    auto error = broken.vm.frame(f);
     CHECK(error && error.section == p.scripts.size() - 1 && error.line == 3 &&
           error.message.contains("late error"));
 }
 void definitions() {
-    QList<Script> scripts{{"Rules", R"php(<?php
+    QList<Script> scripts{{"Rules", R"ts(
 // 😃 function visit() {}
 class Starter {
-    public function visit(): void {}
-    public function build(): Child { return new Child(); }
+    visit(): void {}
+    build(): Child { return new Child(); }
 }
 class Child extends Starter {
-    public function visit(): void { parent::visit(); }
-    public function test(): void { $this->visit(); self::test(); }
+    visit(): void { super.visit(); }
+    test(): void { this.visit(); this.test(); }
 }
 function visit() {}
-throw new Exception('Indexing must never execute the draft.');
-)php"},
-                          {"Calls", R"php(/* visit() */ echo "visit()";
+throw new Error('Indexing must never execute the draft.');
+)ts"},
+                          {"Calls", R"ts(/* visit() */ "visit()";
 visit();
-$unit = new Starter();
-$unit->visit();
-$unit->build()->visit();
-function test(Child $child) { $child?->visit(); }
-$unknown->visit();
+const unit = new Starter();
+unit.visit();
+unit.build().visit();
+function test(child: Child) { child?.visit(); }
+function invoke(unit: Starter | Child) { unit.visit(); }
 missing();
 // An incomplete draft should still be navigable.
 function pending(
-)php"}};
+)ts"}};
     DefinitionIndex index;
-    CHECK(index.build(scripts));
+    index.build(scripts);
     auto resolve = [&](int section, QString prefix, QString expected) {
         int ref = scripts[section].source.indexOf(prefix);
         CHECK(ref >= 0);
@@ -578,25 +590,30 @@ function pending(
         CHECK(scripts[0].source.mid(target.start, target.length) ==
               scripts[section].source.mid(link.start, link.length));
     };
-    resolve(0, "parent::visit", "Starter::visit()");
-    resolve(0, "$this->visit", "Child::visit()");
-    resolve(0, "self::test", "Child::test()");
+    resolve(0, "super.visit", "Starter.visit()");
+    resolve(0, "this.visit", "Child.visit()");
+    resolve(0, "this.test", "Child.test()");
     resolve(1, "\nvisit", "visit()");
     resolve(1, "new Starter", "Starter");
-    resolve(1, "$unit->visit", "Starter::visit()");
-    resolve(1, "->build()->visit", "Child::visit()");
-    resolve(1, "$child?->visit", "Child::visit()");
-    CHECK(index.at(1, scripts[1].source.indexOf("$unknown->visit") + 10).targets.size() == 2);
+    resolve(1, "unit.visit", "Starter.visit()");
+    resolve(1, ".build().visit", "Child.visit()");
+    resolve(1, "child?.visit", "Child.visit()");
+    CHECK(index.at(1, scripts[1].source.lastIndexOf("unit.visit") + 6).targets.size() == 2);
     CHECK(index.at(1, scripts[1].source.indexOf("missing")).targets.isEmpty());
     CHECK(index.at(1, scripts[1].source.indexOf("visit")).targets.isEmpty());
     CHECK(index.at(1, scripts[1].source.indexOf("\"visit") + 1).targets.isEmpty());
     CHECK(index.at(0, scripts[0].source.indexOf("visit")).targets.isEmpty());
 
+    auto draft = Project::sample().scripts;
+    draft.append(Script{"Completion", "Main.player."});
+    index.build(draft);
+    const auto choices = index.completions(draft.size() - 1, draft.last().source.size());
+    CHECK(choices.contains("transfer") && choices.contains("actor") && choices.contains("moveTo"));
     scripts[0].source.prepend("\n\n");
-    CHECK(index.build(scripts));
+    index.build(scripts);
     resolve(1, "new Starter", "Starter");
     scripts.removeFirst();
-    CHECK(index.build(scripts));
+    index.build(scripts);
     CHECK(index.at(0, scripts[0].source.indexOf("Starter")).targets.isEmpty());
 }
 void capture(QWidget *w, const char *name) {
@@ -635,16 +652,16 @@ bool navigate(QDialog *dialog, QListWidget *sections, QStackedWidget *pages) {
         QTest::mouseClick(view, Qt::LeftButton, Qt::ControlModifier, point);
         return true;
     };
-    if (!open("Main") || !click("self::$player->update") ||
+    if (!open("Main") || !click("Main.player.update") ||
         sections->currentItem()->text() != "Game_Character" ||
         edit()->textCursor().selectedText() != "update" || !back->isEnabled())
         return false;
     capture(dialog, "definition");
     back->click();
     if (sections->currentItem()->text() != "Main" || back->isEnabled() ||
-        !edit()->textCursor().block().text().contains("self::$player->update"))
+        !edit()->textCursor().block().text().contains("Main.player.update"))
         return false;
-    auto caret = edit()->document()->find("Graphics::update");
+    auto caret = edit()->document()->find("Graphics.update");
     caret.clearSelection();
     edit()->setTextCursor(caret);
     QTest::keyClick(edit(), Qt::Key_B, Qt::ControlModifier);
@@ -653,15 +670,15 @@ bool navigate(QDialog *dialog, QListWidget *sections, QStackedWidget *pages) {
     QTest::keyClick(edit(), Qt::Key_BracketLeft, Qt::ControlModifier);
     if (sections->currentItem()->text() != "Main" || back->isEnabled())
         return false;
-    if (!click("self::$scene?->update"))
+    if (!click("Main.scene?.update"))
         return false;
-    auto *menu = dialog->findChild<QMenu *>("phpDefinitions");
+    auto *menu = dialog->findChild<QMenu *>("tsDefinitions");
     if (!menu)
         return false;
     capture(menu, "definition-options");
     QAction *battle = nullptr;
     for (auto *action : menu->actions())
-        if (action->text().startsWith("Scene_Battle::update"))
+        if (action->text().startsWith("Scene_Battle.update"))
             battle = action;
     if (battle)
         battle->trigger();
@@ -671,6 +688,18 @@ bool navigate(QDialog *dialog, QListWidget *sections, QStackedWidget *pages) {
     back->click();
     auto *main = edit();
     const auto original = main->toPlainText();
+    main->appendPlainText("Main.player");
+    main->moveCursor(QTextCursor::End);
+    QTest::keyClicks(main, ".");
+    auto *suggestions = main->findChild<QCompleter *>();
+    if (!suggestions || !suggestions->popup()->isVisible())
+        return false;
+    capture(suggestions->popup(), "completions");
+    QTest::keyClicks(main, "transf");
+    QTest::keyClick(suggestions->popup(), Qt::Key_Return);
+    if (!main->toPlainText().endsWith("Main.player.transfer"))
+        return false;
+    main->setPlainText(original);
     main->appendPlainText("draftOnly();\nfunction draftOnly() {}");
     if (!click("draftOnly") || !edit()->textCursor().block().text().startsWith("function draftOnly"))
         return false;
@@ -797,12 +826,12 @@ void gui() {
         if (!w)
             return;
         auto *sections = w->findChild<QListWidget *>("scriptSections");
-        auto *check = w->findChild<QPushButton *>("checkPhp");
-        auto *status = w->findChild<QLabel *>("phpStatus");
+        auto *check = w->findChild<QPushButton *>("checkTs");
+        auto *status = w->findChild<QLabel *>("tsStatus");
         if (sections && check && status) {
             check->click();
             scriptsOk =
-                status->text().contains("Syntax OK") && sections->count() == ed.document().scripts.size();
+                status->text().contains("TypeScript OK") && sections->count() == ed.document().scripts.size();
             auto *pages = w->findChild<QStackedWidget *>();
             auto *name = w->findChild<QLineEdit *>("scriptName");
             auto *add = w->findChild<QPushButton *>("newBehaviour");
@@ -819,8 +848,8 @@ void gui() {
             capture(w, "regeneration");
             sections->setCurrentItem(actors.first());
             auto *actor = static_cast<QPlainTextEdit *>(pages->currentWidget());
-            actor->setPlainText(actor->toPlainText().replace("parent::attackDamage($target) * 1",
-                                                             "parent::attackDamage($target) * 2"));
+            actor->setPlainText(actor->toPlainText().replace("super.attackDamage(target) * 1",
+                                                             "super.attackDamage(target) * 2"));
             check->click();
             capture(w, "scripts");
             add->click();
@@ -836,22 +865,20 @@ void gui() {
             QTest::keyClicks(name, "FrameProbe");
             probe->setPlainText(
                 probe->toPlainText()
-                    .replace("function start(): void\n    {",
-                             "function start(): void\n    {\n        Main::$variables->set(19, 42);")
-                    .replace("function update(): void\n    {",
-                             "function update(): void\n    {\n        Main::$variables->add(20);"));
+                    .replace("start(): void {", "start(): void {\n        Main.variables.set(19, 42);")
+                    .replace("update(): void {", "update(): void {\n        Main.variables.add(20);"));
             check->click();
-            scriptsOk = scriptsOk && status->text().contains("Syntax OK");
+            scriptsOk = scriptsOk && status->text().contains("TypeScript OK");
             sections->setCurrentRow(sections->count() - 1);
             auto *main = static_cast<QPlainTextEdit *>(pages->currentWidget());
             auto text = main->toPlainText();
-            main->setPlainText("$x = 1;\n$x = );");
+            main->setPlainText("let x = 1;\nx = );");
             sections->setCurrentRow(0);
             check->click();
             errorsOk =
                 sections->currentRow() == sections->count() - 1 && main->textCursor().blockNumber() == 1;
             main->setPlainText(
-                text.replace("// battle(1);", "Main::$party->gainGold(17);\nbattle(1);").trimmed());
+                text.replace("// battle(1);", "Main.party.gainGold(17);\nbattle(1);").trimmed());
             w->activateWindow();
             main->setFocus();
             if (!QTest::qWaitFor([w] { return w->isActiveWindow(); }, 1000)) {
@@ -882,7 +909,7 @@ void gui() {
             auto *next = static_cast<QPlainTextEdit *>(pages->currentWidget());
             scriptsOk = scriptsOk && next->toPlainText().contains("class MyBehaviour2 extends Behaviour") &&
                         next->toPlainText().contains("new MyBehaviour2();");
-            main->setPlainText("Main::$party->gainGold(2);");
+            main->setPlainText("Main.party.gainGold(2);");
         }
         w->reject();
     });
@@ -901,25 +928,24 @@ void gui() {
     TestGame applied(*snapshot);
     CHECK(applied.shows("", "Forest slime"));
     CHECK(applied.shows("return", "Regen +5 HP"));
-    applied.expect("Main::$variables->get(19) == 42 && Main::$variables->get(20) == 2");
-    applied.expect(
-        "Main::$party->gold == 17 && Main::$scene->enemy->hp == 8 && Main::$player->actor()->hp == 45");
+    applied.expect("Main.variables.get(19) == 42 && Main.variables.get(20) == 2");
+    applied.expect("Main.party.gold == 17 && Main.scene.enemy.hp == 8 && Main.player.actor().hp == 45");
 #ifdef Q_OS_MACOS
-    // Launch the exported binary with its own interpreter and no system PHP on PATH.
-    // A PHP assertion failure keeps the error screen open instead of exiting normally.
+    // Run the exported game with only the standard system tools on PATH.
     auto smoke = *snapshot;
-    smoke.scripts.append(Script{"Check exported damage", R"php(
-Main::$scene = new class {
-    public function update(): void {
-        $battle = new Scene_Battle(1);
-        $battle->playerTurn();
-        if ($battle->enemy->hp !== 8 || Main::$party->gold !== 17 || Main::$variables->get(19) !== 42) {
-            throw new Exception('Exported project did not preserve the F11 edits.');
+    smoke.scripts.append(Script{"Check exported damage", R"ts(
+Main.scene = new class {
+    update(): void {
+        const battle = new Scene_Battle(1);
+        battle.playerTurn();
+        if (battle.enemy.hp !== 8 || Main.party.gold !== 17 || Main.variables.get(19) !== 42) {
+            throw new Error('Exported project did not preserve the F11 edits.');
         }
-        Main::$scene = null;
+        Main.scene = null;
     }
+    draw(): void {}
 };
-)php"});
+)ts"});
     CHECK(saveProject(smoke, folder.filePath("Test/Game.rpgw"), error));
     QProcess player;
     auto environment = QProcessEnvironment::systemEnvironment();
@@ -953,8 +979,8 @@ Main::$scene = new class {
                     auto *command = qobject_cast<QDialog *>(QApplication::activeModalWidget());
                     if (!command)
                         return;
-                    auto *code = command->findChild<QPlainTextEdit *>("phpSource");
-                    eventScriptOk = code && code->isVisible() && code->toPlainText() == "Village::greet();";
+                    auto *code = command->findChild<QPlainTextEdit *>("tsSource");
+                    eventScriptOk = code && code->isVisible() && code->toPlainText() == "Village.greet();";
                     capture(command, "script-event");
                     if (code)
                         code->setPlainText("reward(5);");

@@ -8,16 +8,16 @@
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
-    QApplication::setApplicationName("RPG Make PHP");
-    QApplication::setOrganizationName("RPG Make PHP");
+    QApplication::setApplicationName("RPG Make TS");
+    QApplication::setOrganizationName("RPG Make TS");
     rpg::styleEditor();
     QCommandLineParser parser;
     parser.setApplicationDescription("Create and play tile-based RPGs.");
     parser.addHelpOption();
     parser.addOption({"play", "Play a project without opening the editor."});
-    parser.addOption({"scripts", "Open the project's PHP script editor on startup."});
+    parser.addOption({"scripts", "Open the project's TypeScript editor on startup."});
     parser.addOption({"export-game", "Write a new game folder with the player and project.", "folder"});
-    parser.addPositionalArgument("project", "Optional RPG Make PHP project.", "[project.rpgw]");
+    parser.addPositionalArgument("project", "Optional RPG Make TS project.", "[project.rpgw]");
     parser.process(app);
     const auto path = parser.positionalArguments().value(0);
     if (parser.isSet("export-game")) {

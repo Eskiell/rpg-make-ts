@@ -55,12 +55,12 @@ void drawFrame(QPainter &p, const Project &project, const Tiles &tiles, const Fr
                 p.restore();
             };
             drawMap(Tiles::Pass::Below);
-            // Existing PHP projects emit map characters as consecutive sprites before any UI.
+            // Draw character sprites between the ground and overhead layers.
             while (i + 1 < frame.draws.size() && frame.draws.at(i + 1).toArray().at(0) == "sprite")
                 drawSprite(p, frame.draws.at(++i).toArray());
             drawMap(Tiles::Pass::Above);
             auto fx = it->effects;
-            // Older PHP sections send only the map and scroll coordinates.
+            // Custom draw commands can omit effect overrides.
             if (row.size() >= 12) {
                 fx.fogOpacity = number(row.at(4), 0, 100);
                 fx.fogZoom = number(row.at(5), 25, 400);
@@ -91,7 +91,7 @@ namespace {
 class PlayWindow final : public QDialog {
     const Project &project;
     Tiles tiles;
-    PhpSession php;
+    ScriptSession session;
     QTimer timer;
     QElapsedTimer elapsed;
     int mapId = 0;
@@ -163,7 +163,7 @@ class PlayWindow final : public QDialog {
             previous = {};
         }
         Frame next;
-        scriptError = php.frame(next, pressed, held);
+        scriptError = session.frame(next, pressed, held);
         if (!scriptError && !next.finished)
             enterMap(next);
         frame = std::move(next);
@@ -200,7 +200,7 @@ class PlayWindow final : public QDialog {
         setWindowTitle(parent ? p.title + " — Playtest" : p.title);
         setObjectName("playtest");
         setFixedSize(640, 480);
-        scriptError = php.start(project);
+        scriptError = session.start(project);
         if (scriptError)
             return;
         connect(&timer, &QTimer::timeout, this, &PlayWindow::tick);
