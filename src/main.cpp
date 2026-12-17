@@ -1,48 +1,29 @@
-#include "dialogs.h"
 #include "editor.h"
-#include "scripts.h"
-#include <QApplication>
-#include <QCommandLineParser>
-#include <QMessageBox>
+#include "onlinecli.h"
 #include <QTimer>
 
 int main(int argc, char **argv) {
-    QApplication app(argc, argv);
-    QApplication::setApplicationName("RPG Make TS");
-    QApplication::setOrganizationName("RPG Make TS");
-    rpg::styleEditor();
     QCommandLineParser parser;
     parser.setApplicationDescription("Create and play tile-based RPGs.");
-    parser.addHelpOption();
-    parser.addOption({"play", "Play a project without opening the editor."});
     parser.addOption({"scripts", "Open the project's TypeScript editor on startup."});
     parser.addOption({"export-game", "Write a new game folder with the player and project.", "folder"});
     parser.addPositionalArgument("project", "Optional RPG Make TS project.", "[project.rpgw]");
-    parser.process(app);
-    const auto path = parser.positionalArguments().value(0);
-    if (parser.isSet("export-game")) {
-        QString error;
-        auto project = path.isEmpty() ? std::optional(rpg::Project::sample()) : rpg::loadProject(path, error);
-        if (project && rpg::packageGame(*project, parser.value("export-game"), error))
-            return 0;
-        qCritical().noquote() << error;
+    auto app = rpg::gameApplication(argc, argv, parser);
+    if (!app)
         return 1;
-    }
-    if (parser.isSet("play")) {
-        QString error;
-        auto project = path.isEmpty() ? std::optional(rpg::Project::sample()) : rpg::loadProject(path, error);
-        if (!project) {
-            QMessageBox::critical(nullptr, "Play", error);
-            return 1;
-        }
-        rpg::playtest(nullptr, *project);
-        return 0;
-    }
+    app->setApplicationName("RPG Make TS");
+    app->setOrganizationName("RPG Make TS");
+    if (!parser.isSet("server"))
+        rpg::styleEditor();
+    const auto path = parser.positionalArguments().value(0);
+    if (parser.isSet("server") || parser.isSet("play") || parser.isSet("online") || parser.isSet("join") ||
+        parser.isSet("export-game"))
+        return rpg::launchGame(parser, path, false);
     rpg::Editor editor;
     if (!path.isEmpty())
         editor.open(path);
     editor.show();
     if (parser.isSet("scripts"))
         QTimer::singleShot(0, &editor, &rpg::Editor::openScripts);
-    return app.exec();
+    return app->exec();
 }

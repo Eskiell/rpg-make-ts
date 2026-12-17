@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QUuid>
 
 namespace rpg {
 QImage readFogTexture(QIODevice &input) {
@@ -22,6 +23,40 @@ constexpr auto ScriptLanguage = "typescript";
 constexpr int LegacyLayerCount = 3;
 constexpr int FileLimit = 96 * 1024 * 1024;
 constexpr int FogPixelLimit = 32 * 1024 * 1024;
+QJsonObject encodeRegion(const Map &m) {
+    QJsonArray layers, events;
+    for (const auto &plane : m.layers) {
+        QJsonArray runs;
+        for (int i = 0; i < plane.size();) {
+            int end = i + 1;
+            while (end < plane.size() && plane[end] == plane[i])
+                ++end;
+            runs.append(plane[i]);
+            runs.append(end - i);
+            i = end;
+        }
+        layers.append(runs);
+    }
+    for (auto ev = m.events.cbegin(); ev != m.events.cend(); ++ev) {
+        const auto &e = ev.value();
+        QJsonArray commands;
+        for (const auto &c : e.commands)
+            commands.append(QJsonArray{int(c.type), c.text, c.value, c.target.x(), c.target.y(), c.enabled});
+        events.append(QJsonObject{{"cell", ev.key()},
+                                  {"name", e.name},
+                                  {"graphic", e.graphic},
+                                  {"solid", e.solid},
+                                  {"touch", e.touch},
+                                  {"once", e.once},
+                                  {"condition", e.condition},
+                                  {"commands", commands}});
+    }
+    return {{"name", m.name},
+            {"width", m.size.width()},
+            {"height", m.size.height()},
+            {"runs", layers},
+            {"events", events}};
+}
 QJsonObject encode(const Project &p, bool dataOnly = false) {
     QJsonArray maps, items, enemies, sheets, passage, aboveCharacters, scripts;
     if (!dataOnly)
@@ -61,42 +96,10 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
                 return {};
             effects.insert("texture", QString::fromLatin1(png.data().toBase64()));
         }
-        QJsonArray layers, events;
-        for (const auto &plane : m.layers) {
-            QJsonArray runs;
-            for (int i = 0; i < plane.size();) {
-                int end = i + 1;
-                while (end < plane.size() && plane[end] == plane[i])
-                    ++end;
-                runs.append(plane[i]);
-                runs.append(end - i);
-                i = end;
-            }
-            layers.append(runs);
-        }
-        for (auto ev = m.events.cbegin(); ev != m.events.cend(); ++ev) {
-            const auto &e = ev.value();
-            QJsonArray commands;
-            for (const auto &c : e.commands)
-                commands.append(
-                    QJsonArray{int(c.type), c.text, c.value, c.target.x(), c.target.y(), c.enabled});
-            events.append(QJsonObject{{"cell", ev.key()},
-                                      {"name", e.name},
-                                      {"graphic", e.graphic},
-                                      {"solid", e.solid},
-                                      {"touch", e.touch},
-                                      {"once", e.once},
-                                      {"condition", e.condition},
-                                      {"commands", commands}});
-        }
-        QJsonObject map{{"id", it.key()},
-                        {"name", m.name},
-                        {"parent", m.parent},
-                        {"width", m.size.width()},
-                        {"height", m.size.height()},
-                        {"effects", effects},
-                        {"runs", layers},
-                        {"events", events}};
+        auto map = encodeRegion(m);
+        map.insert("id", it.key());
+        map.insert("parent", m.parent);
+        map.insert("effects", effects);
         if (!dataOnly) {
             QJsonArray names;
             for (const auto &name : m.layerNames)
@@ -105,21 +108,32 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
         }
         maps.append(map);
     }
-    return {{"format", ProjectFormat},
-            {"language", ScriptLanguage},
-            {"scripts", scripts},
-            {"title", p.title},
-            {"hero", p.hero},
-            {"hp", p.hp},
-            {"attack", p.attack},
-            {"graphic", p.graphic},
-            {"items", items},
-            {"enemies", enemies},
-            {"sheets", sheets},
-            {"passage", passage},
-            {"aboveCharacters", aboveCharacters},
-            {"maps", maps},
-            {"start", QJsonArray{p.startMap, p.start.x(), p.start.y()}}};
+    QJsonObject data{{"format", ProjectFormat},
+                     {"language", ScriptLanguage},
+                     {"scripts", scripts},
+                     {"title", p.title},
+                     {"hero", p.hero},
+                     {"hp", p.hp},
+                     {"attack", p.attack},
+                     {"graphic", p.graphic},
+                     {"items", items},
+                     {"enemies", enemies},
+                     {"sheets", sheets},
+                     {"passage", passage},
+                     {"aboveCharacters", aboveCharacters},
+                     {"maps", maps},
+                     {"start", QJsonArray{p.startMap, p.start.x(), p.start.y()}}};
+    if (!dataOnly) {
+        data.insert("worldId", p.worldId);
+        data.insert("multiplayerMenu", p.multiplayerMenu);
+    }
+    if (!dataOnly && !p.prefabs.isEmpty()) {
+        QJsonArray library;
+        for (const auto &prefab : p.prefabs)
+            library.append(encodeRegion(prefab));
+        data.insert("prefabs", library);
+    }
+    return data;
 }
 
 struct Invalid {};
@@ -145,6 +159,55 @@ QJsonArray list(QJsonValue v) {
     return v.toArray();
 }
 
+bool decodeRegion(const QJsonObject &a, Map &m, const Project &p) {
+    auto layers = list(a["runs"]);
+    check(layers.size() == LegacyLayerCount || layers.size() == TileLayerCount);
+    int cells = m.size.width() * m.size.height();
+    // The constructor leaves missing upper layers transparent.
+    for (int l = 0; l < layers.size(); ++l) {
+        auto runs = list(layers.at(l));
+        int index = 0;
+        for (int i = 0; i < runs.size(); i += 2) {
+            int tile = number(runs.at(i), 0, p.passage.size() - 1);
+            int count = number(runs.at(i + 1), 1, cells - index);
+            std::fill_n(m.layers[l].begin() + index, count, tile);
+            index += count;
+        }
+        check(index == cells);
+    }
+    for (auto value : list(a["events"])) {
+        auto ev = value.toObject();
+        int key = number(ev["cell"], 0, cells - 1);
+        check(!m.events.contains(key));
+        Event e{name(ev["name"]),
+                number(ev["graphic"], 0, 6),
+                flag(ev["solid"]),
+                flag(ev["touch"]),
+                flag(ev["once"]),
+                number(ev["condition"], 0, 99),
+                {}};
+        for (auto row : list(ev["commands"])) {
+            auto c = row.toArray();
+            auto type = CommandType(number(c.at(0), 0, int(CommandType::Script)));
+            int n = number(c.at(2), 0, 999999);
+            if (type == CommandType::Switch)
+                check(n >= 1 && n <= 99);
+            if (type == CommandType::Item)
+                check(n < p.items.size());
+            if (type == CommandType::Battle)
+                check(n < p.enemies.size());
+            check(c.at(1).isString());
+            e.commands.append({type,
+                               c.at(1).toString(),
+                               n,
+                               {number(c.at(3), 0, MaxExtent - 1), number(c.at(4), 0, MaxExtent - 1)},
+                               flag(c.at(5))});
+        }
+        m.events.insert(key, e);
+    }
+    return layers.size() == LegacyLayerCount;
+}
+
 // Saved projects include their own scripts. Only update the original passage loop.
 void upgradePassageLoop(QList<Script> &scripts) {
     const QString original = "    passable(x: number, y: number): boolean {\n"
@@ -168,6 +231,15 @@ Project decode(const QJsonObject &o) {
         p.scripts.append({name(section["name"]), section["source"].toString(), flag(section["enabled"])});
     }
     p.title = name(o["title"]);
+    // Independently opened copies of a pre-multiplayer project must agree on an identity.
+    const auto id = o.contains("worldId")
+                        ? QUuid(o["worldId"].toString())
+                        : QUuid::createUuidV5(QUuid("{f8aa489a-a602-45c0-bce2-769f26995bd8}"),
+                                              QJsonDocument(o).toJson(QJsonDocument::Compact));
+    check(!id.isNull());
+    p.worldId = id.toString(QUuid::WithoutBraces);
+    if (o.contains("multiplayerMenu"))
+        p.multiplayerMenu = flag(o["multiplayerMenu"]);
     p.hero = name(o["hero"]);
     p.hp = number(o["hp"], 1, 9999);
     p.attack = number(o["attack"], 1, 9999);
@@ -257,53 +329,23 @@ Project decode(const QJsonObject &o) {
                 check(!fx.fogTexture.isNull() && fogPixels <= FogPixelLimit);
             }
         }
-        auto layers = list(a["runs"]);
-        check(layers.size() == LegacyLayerCount || layers.size() == TileLayerCount);
-        hasLegacyLayers |= layers.size() == LegacyLayerCount;
-        int cells = m.size.width() * m.size.height();
-        // The constructor leaves missing upper layers transparent.
-        for (int l = 0; l < layers.size(); ++l) {
-            auto runs = list(layers.at(l));
-            int index = 0;
-            for (int i = 0; i < runs.size(); i += 2) {
-                int tile = number(runs.at(i), 0, p.passage.size() - 1);
-                int count = number(runs.at(i + 1), 1, cells - index);
-                std::fill_n(m.layers[l].begin() + index, count, tile);
-                index += count;
-            }
-            check(index == cells);
-        }
-        for (auto value : list(a["events"])) {
-            auto ev = value.toObject();
-            int key = number(ev["cell"], 0, cells - 1);
-            check(!m.events.contains(key));
-            Event e{name(ev["name"]),
-                    number(ev["graphic"], 0, 6),
-                    flag(ev["solid"]),
-                    flag(ev["touch"]),
-                    flag(ev["once"]),
-                    number(ev["condition"], 0, 99),
-                    {}};
-            for (auto row : list(ev["commands"])) {
-                auto c = row.toArray();
-                auto type = CommandType(number(c.at(0), 0, int(CommandType::Script)));
-                int n = number(c.at(2), 0, 999999);
-                if (type == CommandType::Switch)
-                    check(n >= 1 && n <= 99);
-                if (type == CommandType::Item)
-                    check(n < p.items.size());
-                if (type == CommandType::Battle)
-                    check(n < p.enemies.size());
-                check(c.at(1).isString());
-                e.commands.append({type,
-                                   c.at(1).toString(),
-                                   n,
-                                   {number(c.at(3), 0, MaxExtent - 1), number(c.at(4), 0, MaxExtent - 1)},
-                                   flag(c.at(5))});
-            }
-            m.events.insert(key, e);
-        }
+        hasLegacyLayers |= decodeRegion(a, m, p);
         p.maps.insert(id, m);
+    }
+    if (o.contains("prefabs")) {
+        const auto library = list(o["prefabs"]);
+        check(library.size() <= MaxPrefabs);
+        QSet<QString> names;
+        for (const auto &value : library) {
+            auto a = value.toObject();
+            Map patch(name(a["name"]), {number(a["width"], 1, MaxExtent), number(a["height"], 1, MaxExtent)},
+                      0);
+            auto key = patch.name.trimmed().toCaseFolded();
+            check(patch.name.size() <= 64 && !names.contains(key));
+            names.insert(key);
+            check(!decodeRegion(a, patch, p) && patch.contentLayers().any());
+            p.prefabs.append(patch);
+        }
     }
     if (hasLegacyLayers)
         upgradePassageLoop(p.scripts);
@@ -320,11 +362,17 @@ Project decode(const QJsonObject &o) {
             check(p.maps.contains(id) && !ancestors.contains(id));
             ancestors.insert(id);
         }
+    }
+    auto validateTransfers = [&](const Map &m) {
         for (const auto &e : m.events)
             for (const auto &c : e.commands)
                 if (c.type == CommandType::Transfer)
                     valid(c.value, c.target);
-    }
+    };
+    for (const auto &m : std::as_const(p.maps))
+        validateTransfers(m);
+    for (const auto &m : std::as_const(p.prefabs))
+        validateTransfers(m);
     return p;
 }
 } // namespace

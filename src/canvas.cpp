@@ -115,6 +115,8 @@ void Canvas::changeScale(int value) {
 }
 void Canvas::reset(bool clearClipboard) {
     preview.reset();
+    prefabIndex = -1;
+    pickedCell = {-1, -1};
     dragging = placing = sampling = false;
     selection = {};
     if (clearClipboard) {
@@ -127,6 +129,56 @@ void Canvas::reset(bool clearClipboard) {
 QPoint Canvas::cell(QPoint pos) const {
     return {qBound(0, pos.x(), width() - 1) / editor.scale, qBound(0, pos.y(), height() - 1) / editor.scale};
 }
+void Canvas::pickLayer(QPoint at) {
+    const auto &m = editor.map();
+    const auto hidden = editor.hiddenLayers();
+    QList<int> stack;
+    if (!hidden[TileLayerCount] && (m.events.contains(m.key(at)) ||
+                                    (editor.project.startMap == editor.active && editor.project.start == at)))
+        stack.append(TileLayerCount);
+    // Match the canvas draw order, including tiles drawn above characters.
+    for (bool overhead : {true, false})
+        for (int i = TileLayerCount - 1; i >= 0; --i) {
+            int id = m.tile(i, at);
+            if (!hidden[i] && id && editor.project.aboveCharacters.contains(id) == overhead)
+                stack.append(i);
+        }
+    if (stack.isEmpty()) {
+        editor.statusBar()->showMessage("No visible tiles or events here.", 1800);
+        return;
+    }
+    int next = pickedCell == at ? (stack.indexOf(editor.mode) + 1) % stack.size() : 0;
+    editor.chooseMode(stack[next]);
+    pickedCell = at;
+}
+
+void Canvas::drawCollisions(QPainter &p, const Map &map, QRect area) {
+    p.save();
+    const int s = editor.scale;
+    for (int y = area.top(); y <= area.bottom(); ++y)
+        for (int x = area.left(); x <= area.right(); ++x) {
+            const auto rule = editor.project.collisionAt(map, {x, y});
+            if (rule == Collision::Free)
+                continue;
+            const bool conditional = rule == Collision::ConditionalEvent;
+            const QRect cell(x * s, y * s, s, s);
+            p.fillRect(cell, conditional ? QColor(255, 169, 16, 134) : QColor(222, 36, 54, 118));
+            if (s >= 16) {
+                const int pad = s * 3 / 8;
+                const QRect mark = cell.adjusted(pad, pad, -pad, -pad);
+                p.setPen(QPen(conditional ? QColor("#fff2af") : QColor(255, 242, 234, 215), s == Tile ? 2 : 1,
+                              Qt::SolidLine, Qt::RoundCap));
+                if (conditional)
+                    p.drawEllipse(mark);
+                else {
+                    p.drawLine(mark.topLeft(), mark.bottomRight());
+                    p.drawLine(mark.topRight(), mark.bottomLeft());
+                }
+            }
+        }
+    p.restore();
+}
+
 void Canvas::paintEvent(QPaintEvent *event) {
     QPainter p(this);
     auto &ed = editor;
@@ -152,17 +204,25 @@ void Canvas::paintEvent(QPaintEvent *event) {
                         ed.project.startMap == ed.active ? ed.project.start : QPoint(-1, -1));
         p.restore();
     }
+    if (ed.collisions->isChecked())
+        drawCollisions(p, map, area);
+    if (prefabIndex >= 0) {
+        if (map.bounds().contains(cursorCell))
+            drawPrefab(p, area);
+        return;
+    }
     if (!selection.isEmpty()) {
         QRect rect(selection.topLeft() * s, selection.size() * s);
         p.fillRect(rect, QColor(47, 120, 218, 60));
         outline(p, rect);
     }
-    if (hidden[ed.mode] || !map.bounds().contains(cursorCell) || dragging || sampling)
+    const auto blocked = hidden | ed.lockedLayers();
+    if (blocked[ed.mode] || !map.bounds().contains(cursorCell) || dragging || sampling)
         return;
     QSize size(1, 1);
     auto ghost = [&](const Stamp &stamp) {
         size = QSize(stamp.width, stamp.height());
-        p.setOpacity(.66);
+        p.setOpacity(ed.collisions->isChecked() ? .24 : .66);
         for (int y = 0; y < stamp.height(); ++y)
             for (int x = 0; x < stamp.width; ++x)
                 ed.tiles.drawTile(p, cursorCell + QPoint(x, y), stamp.tile(x, y), s);
@@ -170,13 +230,15 @@ void Canvas::paintEvent(QPaintEvent *event) {
     };
     if (placing) {
         for (auto it = clipboard.cbegin(); it != clipboard.cend(); ++it)
-            if (!hidden[it.key()])
+            if (!blocked[it.key()])
                 ghost(it.value());
     } else if (!ed.editingEvents() && ed.tool == Tool::Pencil)
         ghost(ed.brush);
     outline(p, QRect(cursorCell * s, size * s));
 }
 void Canvas::copyArea(bool remove) {
+    if (remove && editor.protectedLayers()[editor.mode])
+        return;
     auto &m = editor.map();
     if (editor.editingEvents()) {
         if (selection.isEmpty() || !m.events.contains(m.key(selection.topLeft())))
@@ -185,7 +247,7 @@ void Canvas::copyArea(bool remove) {
     } else {
         if (selection.isEmpty())
             return;
-        const auto hidden = editor.hiddenLayers();
+        const auto hidden = remove ? editor.protectedLayers() : editor.hiddenLayers();
         clipboard.clear();
         for (int i = 0; i < TileLayerCount; ++i)
             if (!hidden[i])
@@ -195,13 +257,13 @@ void Canvas::copyArea(bool remove) {
         eraseArea();
 }
 void Canvas::eraseArea() {
-    if (selection.isEmpty())
+    if (selection.isEmpty() || editor.protectedLayers()[editor.mode])
         return;
     Map m = editor.map();
     if (editor.editingEvents())
         m.events.remove(m.key(selection.topLeft()));
     else {
-        const auto hidden = editor.hiddenLayers();
+        const auto hidden = editor.protectedLayers();
         for (int i = 0; i < TileLayerCount; ++i)
             if (!hidden[i])
                 m.paint(i, Tool::Rectangle, selection.topLeft(), selection.bottomRight(), {1, {0}});
@@ -209,6 +271,8 @@ void Canvas::eraseArea() {
     editor.commitMap(m, "Delete");
 }
 void Canvas::pasteArea() {
+    if (editor.protectedLayers()[editor.mode])
+        return;
     if (editor.editingEvents()) {
         if (!copiedEvent || selection.isEmpty())
             return;
@@ -243,6 +307,10 @@ void Canvas::contextMenu(QPoint global) {
         });
         menu.addSeparator();
     }
+    if (!editor.editingEvents() && !selection.isEmpty()) {
+        menu.addAction(editor.savePrefabAction);
+        menu.addSeparator();
+    }
     menu.addActions({editor.cut, editor.copy, editor.paste, editor.erase});
     menu.exec(global);
 }
@@ -253,14 +321,30 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
         return;
     origin = previous = cursorCell = cell(e->pos());
     ed.updateInfo();
-    const auto hidden = ed.hiddenLayers();
-    if (hidden[ed.mode])
+    if (e->button() == Qt::LeftButton && e->modifiers().testFlag(Qt::AltModifier)) {
+        pickLayer(origin);
+        return;
+    }
+    pickedCell = {-1, -1};
+    if (prefabIndex >= 0) {
+        if (e->button() == Qt::LeftButton)
+            placePrefab(origin);
+        else {
+            reset();
+            ed.updateInfo();
+        }
+        return;
+    }
+    const auto blocked = ed.protectedLayers();
+    if (ed.hiddenLayers()[ed.mode] ||
+        (blocked[ed.mode] &&
+         (ed.editingEvents() || placing || (ed.tool != Tool::Select && e->button() != Qt::RightButton))))
         return;
     if (placing) {
         if (e->button() == Qt::LeftButton) {
             Map m = ed.map();
             for (auto it = clipboard.cbegin(); it != clipboard.cend(); ++it)
-                if (!hidden[it.key()])
+                if (!blocked[it.key()])
                     m.paint(it.key(), Tool::Pencil, origin, origin, it.value());
             ed.commitMap(m, "Paste");
         }
@@ -344,17 +428,22 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
     update();
 }
 void Canvas::mouseDoubleClickEvent(QMouseEvent *e) {
-    if (editor.editingEvents() && !editor.hiddenLayers()[editor.mode] && e->button() == Qt::LeftButton) {
+    if (prefabIndex >= 0 || e->modifiers().testFlag(Qt::AltModifier)) {
+        mousePressEvent(e);
+        return;
+    }
+    if (editor.editingEvents() && !editor.protectedLayers()[editor.mode] && e->button() == Qt::LeftButton) {
         dragging = false;
         editor.editEvent(cell(e->pos()));
     } else
         mousePressEvent(e);
 }
 void Canvas::keyPressEvent(QKeyEvent *e) {
-    if (e->key() == Qt::Key_Escape)
+    if (e->key() == Qt::Key_Escape) {
         reset();
-    else if (editor.editingEvents() && !selection.isEmpty() &&
-             (e->key() == Qt::Key_Enter || e->key() == Qt::Key_Return))
+        editor.updateInfo();
+    } else if (editor.editingEvents() && !selection.isEmpty() &&
+               (e->key() == Qt::Key_Enter || e->key() == Qt::Key_Return))
         editor.editEvent(selection.topLeft());
     else
         QWidget::keyPressEvent(e);

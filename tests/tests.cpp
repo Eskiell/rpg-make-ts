@@ -1,5 +1,6 @@
 #include "dialogs.h"
 #include "editor.h"
+#include "online.h"
 #include "play.h"
 #include "scripts.h"
 #include <QtTest/QTest>
@@ -69,11 +70,18 @@ void storage() {
     project.maps[1].set(3, {1, 2}, 4);
     project.maps[1].set(4, {1, 2}, 35);
     project.title = "The Sky — 星";
+    CHECK(!project.multiplayerMenu && !QUuid(project.worldId).isNull());
+    const auto fingerprint = projectFingerprint(project);
+    project.multiplayerMenu = true;
+    CHECK(projectFingerprint(project) == fingerprint);
     CHECK(saveProject(project, path, error));
     auto loaded = loadProject(path, error);
     CHECK(loaded && loaded->title == project.title && loaded->scripts == project.scripts);
+    CHECK(loaded->multiplayerMenu && loaded->worldId == project.worldId);
+    CHECK(projectFingerprint(*loaded) == fingerprint);
     CHECK(loaded->maps == project.maps && loaded->passage == project.passage);
     CHECK(loaded->aboveCharacters == project.aboveCharacters);
+    CHECK(loaded->prefabs == project.prefabs && !runtimeData(project).contains("prefabs"));
     CHECK(loaded->sheets.size() == 1 &&
           loaded->sheets[0].image.pixel(45, 16) == villageTiles().pixel(45, 16));
     CHECK(project.references(2) && !project.references(2, {20, 15}));
@@ -83,7 +91,12 @@ void storage() {
     CHECK(!packageGame(project, folder, error));
     auto exported = loadProject(folder + "/Game.rpgw", error);
     CHECK(exported && exported->maps == project.maps && exported->scripts == project.scripts);
+    CHECK(exported->prefabs.isEmpty());
     CHECK(exported->aboveCharacters == project.aboveCharacters && exported->passage == project.passage);
+    CHECK(exported->multiplayerMenu && exported->worldId == project.worldId);
+    CHECK(projectFingerprint(*exported) == fingerprint);
+    exported->worldId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    CHECK(projectFingerprint(*exported) != fingerprint);
     QFile saved(path);
     CHECK(saved.open(QIODevice::ReadOnly));
     const auto json = QJsonDocument::fromJson(saved.readAll()).object();
@@ -96,7 +109,10 @@ void storage() {
         saved.close();
     };
     auto legacy = json;
+    legacy.remove("worldId");
+    legacy.remove("multiplayerMenu");
     legacy.remove("aboveCharacters");
+    legacy.remove("prefabs");
     auto legacyMaps = legacy["maps"].toArray();
     auto firstMap = legacyMaps.at(0).toObject();
     firstMap.remove("effects");
@@ -127,9 +143,15 @@ void storage() {
     writeProject(legacy);
     auto upgraded = loadProject(path, error);
     CHECK(upgraded && upgraded->passage[32] == Inherit && upgraded->passage[48] == Block);
+    CHECK(!upgraded->multiplayerMenu && !QUuid(upgraded->worldId).isNull());
+    const auto copyPath = dir.filePath("copy.rpgw");
+    CHECK(QFile::copy(path, copyPath));
+    auto copy = loadProject(copyPath, error);
+    CHECK(copy && copy->worldId == upgraded->worldId &&
+          projectFingerprint(*copy) == projectFingerprint(*upgraded));
     CHECK(upgraded->aboveCharacters.contains(32) && !upgraded->aboveCharacters.contains(48));
     CHECK(upgraded->passage[34] == Open && upgraded->passage[35] == Block);
-    CHECK(upgraded->scripts == project.scripts);
+    CHECK(upgraded->scripts == project.scripts && upgraded->prefabs.isEmpty());
     CHECK(upgraded->maps[1].effects == MapEffects{});
     CHECK(upgraded->maps[1].layerNames[0].isEmpty() && upgraded->maps[1].layerNames[4].isEmpty());
     CHECK(upgraded->maps[1].tile(0, {1, 2}) == Builtins + 1 && upgraded->maps[1].tile(3, {1, 2}) == 0 &&
@@ -141,10 +163,21 @@ void storage() {
     writeProject(legacy);
     auto customized = loadProject(path, error);
     CHECK(customized && customized->scripts.at(mapScript).source == custom);
+    CHECK(customized->worldId != upgraded->worldId);
     auto rejectProject = [&](QJsonObject invalid) {
         writeProject(invalid);
         CHECK(!loadProject(path, error));
     };
+    for (const auto key : {"worldId", "multiplayerMenu"}) {
+        auto invalid = json;
+        invalid[key] = "invalid";
+        rejectProject(invalid);
+    }
+    auto malformed = json;
+    auto library = malformed["prefabs"].toArray();
+    library.append(library.first());
+    malformed["prefabs"] = library;
+    rejectProject(malformed);
     auto invalidOrder = json;
     invalidOrder["aboveCharacters"] = QJsonArray{int(project.passage.size())};
     rejectProject(invalidOrder);
@@ -242,6 +275,67 @@ void upperLayers() {
     CHECK(render(-1, hidden).pixelColor(8, 8).alpha() == 0);
     hidden.reset(4);
     CHECK(render(-1, hidden) == ground);
+}
+void checkPrefabsAndCollisions() {
+    Project p;
+    p.maps.insert(2, Map("Destination", {8, 8}));
+    auto &source = p.maps[1];
+    const QPoint cell(3, 4);
+    auto collision = [&] { return p.collisionAt(source, cell); };
+    CHECK(collision() == Collision::Free);
+    source.set(4, cell, TreeTop);
+    source.set(1, cell, 4);
+    CHECK(collision() == Collision::Terrain);
+    source.set(3, cell, 28);
+    CHECK(collision() == Collision::Free);
+    source.set(4, cell, TreeBase);
+    CHECK(collision() == Collision::Terrain);
+    source.set(4, cell, TreeTop);
+    Event door{"Door",
+               1,
+               true,
+               false,
+               false,
+               0,
+               {{CommandType::Transfer, "", 2, {5, 4}}, {CommandType::Script, "Main.party.steps++;", 0, {}}}};
+    source.events.insert(source.key(cell), door);
+    CHECK(collision() == Collision::SolidEvent);
+    source.events[source.key(cell)].condition = 3;
+    CHECK(collision() == Collision::ConditionalEvent);
+    source.events[source.key(cell)].solid = false;
+    CHECK(collision() == Collision::Free);
+    source.events[source.key(cell)] = door;
+    auto patch = source.extract({2, 2, 3, 4}, ~LayerMask{});
+    CHECK(patch.size == QSize(3, 4) && patch.events.value(patch.key({1, 2})) == door);
+    source.events.clear();
+    p.prefabs.append(patch);
+    CHECK(p.references(2) && p.references(2, {4, 4}) && !p.references(2, {6, 5}));
+    auto &dest = p.maps[2];
+    dest.set(4, {0, 0}, 16);
+    dest.set(0, {1, 2}, 2);
+    auto include = patch.contentLayers();
+    include.reset(0);
+    const Map before = dest;
+    CHECK(dest.place(patch, {6, 6}, include) == Placement::Outside && dest == before);
+    CHECK(dest.place(patch, {0, 0}, {}) == Placement::Protected && dest == before);
+    CHECK(dest.place(patch, {0, 0}, include) == Placement::Ready);
+    CHECK(dest.tile(4, {0, 0}) == 16 && dest.tile(0, {1, 2}) == 2 && dest.tile(4, {1, 2}) == TreeTop);
+    CHECK(dest.events.value(dest.key({1, 2})) == door);
+    dest.set(4, {1, 2}, 0);
+    CHECK(dest.place(patch, {0, 0}, include) == Placement::EventConflict && dest.tile(4, {1, 2}) == 0);
+    dest.events[dest.key({1, 2})].name = "Local door";
+    CHECK(p.prefabs.first().events.first() == door);
+    QTemporaryDir dir;
+    QString error;
+    CHECK(saveProject(p, dir.filePath("test.rpgw"), error));
+    auto loaded = loadProject(dir.filePath("test.rpgw"), error);
+    CHECK(loaded && loaded->prefabs == p.prefabs && loaded->maps == p.maps);
+    TestGame game(*loaded);
+    game.execute("Main.player.transfer(2, 0, 2);");
+    game.expect("!Main.player.passable(1, 2)");
+    game.execute("Main.map.eventAt(1, 2)?.start();");
+    game.tick();
+    game.expect("Main.player.x === 5 && Main.player.y === 4 && Main.party.steps === 1");
 }
 void trees() {
     auto p = Project::sample();
@@ -781,6 +875,194 @@ bool navigate(QDialog *dialog, QListWidget *sections, QStackedWidget *pages) {
     main->setPlainText(original);
     return !back->isEnabled();
 }
+void layerTools() {
+    Editor ed;
+    ed.resize(1440, 930);
+    ed.show();
+    ed.activateWindow();
+    CHECK(QTest::qWaitForWindowActive(&ed));
+    auto *canvas = ed.findChild<QWidget *>("canvas");
+    auto *tree = ed.findChild<QTreeWidget *>("mapTree");
+    auto *town = tree->topLevelItem(0)->child(0);
+    auto action = [&](QString text) {
+        for (auto *a : ed.findChildren<QAction *>())
+            if (a->text() == text || a->text().startsWith(text + " "))
+                return a;
+        throw std::runtime_error("Missing action " + text.toStdString());
+    };
+    auto control = [&](QString tab, QString name) {
+        auto *button = ed.findChild<QToolButton *>(tab);
+        CHECK(button);
+        auto *child = button->findChild<QToolButton *>(name);
+        CHECK(child);
+        return child;
+    };
+    auto *groundLock = control("layerTab1", "layerLock");
+    auto *objectsLock = control("layerTab3", "layerLock");
+    auto *eventLock = control("eventsTab", "layerLock");
+    auto *detailEye = control("layerTab2", "layerEye");
+    auto *objectsEye = control("layerTab3", "layerEye");
+    auto *groundEye = control("layerTab1", "layerEye");
+    auto *eventEye = control("eventsTab", "layerEye");
+    auto at = [](int x, int y) { return QPoint(x * Tile + 8, y * Tile + 8); };
+    auto click = [&](QPoint pos, Qt::KeyboardModifiers keys = {}) {
+        QTest::mouseClick(canvas, Qt::LeftButton, keys, pos);
+    };
+    const auto initial = ed.map();
+    QTest::mouseClick(groundLock, Qt::LeftButton);
+    CHECK(groundLock->isChecked() && groundEye->isChecked() && !action("Delete")->isEnabled());
+    click(at(12, 6));
+    CHECK(ed.map() == initial);
+    QTest::mouseClick(detailEye, Qt::LeftButton);
+    QTest::mouseClick(objectsEye, Qt::LeftButton, Qt::AltModifier);
+    CHECK(!groundEye->isChecked() && !detailEye->isChecked() && objectsEye->isChecked() &&
+          !eventEye->isChecked());
+    CHECK(ed.currentLayer() == 2 && groundLock->isChecked());
+    capture(&ed, "isolated");
+    QTest::mouseClick(objectsEye, Qt::LeftButton, Qt::AltModifier);
+    CHECK(groundEye->isChecked() && !detailEye->isChecked() && eventEye->isChecked() &&
+          ed.currentLayer() == 0);
+    click(at(9, 2), Qt::AltModifier);
+    CHECK(ed.currentLayer() == 2);
+    click(at(9, 2), Qt::AltModifier);
+    CHECK(ed.currentLayer() == 0);
+    click(at(14, 11), Qt::AltModifier);
+    CHECK(ed.editingEvents());
+    QTest::mouseClick(eventLock, Qt::LeftButton);
+    QTest::mousePress(canvas, Qt::LeftButton, {}, at(14, 11));
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, at(13, 11));
+    CHECK(ed.map() == initial && !ed.isWindowModified());
+    QTest::mouseClick(eventLock, Qt::LeftButton);
+    QTest::mouseClick(detailEye, Qt::LeftButton);
+    QTest::keyClick(canvas, Qt::Key_F7);
+    auto grabCell = [&](int x, int y) {
+        return canvas->grab(QRect(x * Tile, y * Tile, Tile, Tile)).toImage();
+    };
+    const auto roof = grabCell(5, 3), canopy = grabCell(9, 2);
+    QTest::keyClick(canvas, Qt::Key_C);
+    CHECK(action("Collisions")->isChecked() && grabCell(5, 3) != roof && grabCell(9, 2) == canopy);
+    QTest::mouseMove(canvas, at(9, 4));
+    capture(&ed, "collisions");
+    capture(ed.centralWidget(), "layer-controls",
+            ed.findChild<QToolButton *>("layerTab1")
+                ->geometry()
+                .united(ed.findChild<QToolButton *>("eventsTab")->geometry()));
+    QTest::keyClick(canvas, Qt::Key_C);
+    CHECK(grabCell(5, 3) == roof && ed.map() == initial && !ed.isWindowModified());
+    auto select = [&] {
+        QTest::keyClick(canvas, Qt::Key_S);
+        QTest::mousePress(canvas, Qt::LeftButton, {}, at(4, 2));
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, at(8, 7));
+    };
+    select();
+    action("Cut")->trigger();
+    CHECK(ed.map().tile(0, {4, 2}) == initial.tile(0, {4, 2}) && ed.map().tile(2, {4, 2}) == 0);
+    action("Undo")->trigger();
+    CHECK(ed.map() == initial && groundLock->isChecked());
+    select();
+    int count = ed.document().prefabs.size();
+    QTimer::singleShot(60, &ed, [&] {
+        auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!d)
+            return;
+        auto *name = d->findChild<QLineEdit *>("prefabName");
+        auto *ground = d->findChild<QCheckBox *>("prefabLayer0");
+        if (!name || !ground) {
+            d->reject();
+            return;
+        }
+        name->setText("Village house");
+        ground->setChecked(false);
+        capture(d, "save-prefab");
+        d->accept();
+    });
+    action("Save Selection as Prefab…")->trigger();
+    CHECK(ed.document().prefabs.size() == count + 1);
+    CHECK(ed.document().prefabs.last().events.size() == 1 &&
+          ed.document().prefabs.last().tile(0, {0, 0}) == 0);
+    action("Undo")->trigger();
+    CHECK(ed.document().prefabs.size() == count);
+    action("Redo")->trigger();
+    tree->setCurrentItem(town->child(0));
+    CHECK(!groundLock->isChecked() && ed.currentMap() == 2);
+    const Map inn = ed.map();
+    auto placeFromLibrary = [&] {
+        ed.activateWindow();
+        CHECK(QTest::qWaitForWindowActive(&ed));
+        QTimer::singleShot(60, &ed, [&] {
+            auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!d)
+                return;
+            auto *items = d->findChild<QListWidget *>("prefabList");
+            auto *place = d->findChild<QPushButton *>("placePrefab");
+            if (!items || !place) {
+                d->reject();
+                return;
+            }
+            items->setCurrentRow(count);
+            capture(d, "prefab-library");
+            place->click();
+        });
+        QTest::keyClick(canvas, Qt::Key_B);
+        ed.activateWindow();
+        CHECK(QTest::qWaitForWindowActive(&ed));
+    };
+    QTest::mouseClick(objectsLock, Qt::LeftButton);
+    placeFromLibrary();
+    click(at(1, 1));
+    CHECK(ed.map().tile(2, {1, 1}) == 0 && ed.map().events.contains(inn.key({3, 6})));
+    action("Undo")->trigger();
+    CHECK(ed.map() == inn);
+    QTest::mouseClick(objectsLock, Qt::LeftButton);
+    placeFromLibrary();
+    click(at(18, 13));
+    CHECK(ed.map() == inn);
+    QTest::mouseMove(canvas, at(1, 1));
+    CHECK(ed.statusBar()->currentMessage().isEmpty());
+    capture(&ed, "prefab-placement");
+    click(at(1, 1));
+    CHECK(ed.map().tile(2, {1, 1}) == 56 && ed.map().tile(0, {1, 1}) == inn.tile(0, {1, 1}));
+    CHECK(ed.map().events.value(inn.key({3, 6})) == initial.events.value(initial.key({6, 7})));
+    click(at(10, 1));
+    CHECK(ed.map().events.contains(inn.key({12, 6})));
+    QTest::keyClick(canvas, Qt::Key_Escape);
+    action("Undo")->trigger();
+    CHECK(!ed.map().events.contains(inn.key({12, 6})));
+    action("Undo")->trigger();
+    CHECK(ed.map() == inn);
+    tree->setCurrentItem(town);
+    CHECK(groundLock->isChecked());
+    bool renamed = false, removed = false;
+    QTimer::singleShot(50, &ed, [&] {
+        auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!d)
+            return;
+        auto *rename = d->findChild<QPushButton *>("renamePrefab");
+        auto *remove = d->findChild<QPushButton *>("deletePrefab");
+        if (rename && remove) {
+            QTimer::singleShot(40, d, [] {
+                if (auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                    input->setTextValue("Cottage");
+                    input->accept();
+                }
+            });
+            rename->click();
+            renamed = ed.document().prefabs.last().name == "Cottage";
+            QTimer::singleShot(40, d, [] {
+                if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                    box->button(QMessageBox::Yes)->click();
+            });
+            remove->click();
+            removed = ed.document().prefabs.size() == count;
+        }
+        d->reject();
+    });
+    action("Prefab Library…")->trigger();
+    CHECK(renamed && removed);
+    action("Undo")->trigger();
+    CHECK(ed.document().prefabs.last().name == "Cottage");
+    ed.hide();
+}
 void gui() {
     Editor ed;
     ed.resize(1440, 930);
@@ -829,11 +1111,11 @@ void gui() {
     };
     auto *details = ed.findChild<QToolButton *>("layerTab2");
     CHECK(details);
-    auto *detailEye = details->findChild<QToolButton *>();
-    auto *treeEye = trees->findChild<QToolButton *>();
-    auto *eventEye = events->findChild<QToolButton *>();
+    auto *detailEye = details->findChild<QToolButton *>("layerEye");
+    auto *treeEye = trees->findChild<QToolButton *>("layerEye");
+    auto *eventEye = events->findChild<QToolButton *>("layerEye");
     for (auto *tab : {terrain, details, trees, fourth, fifth, events}) {
-        auto *eye = tab->findChild<QToolButton *>();
+        auto *eye = tab->findChild<QToolButton *>("layerEye");
         CHECK(eye && eye->isChecked() && eye->isEnabled());
     }
     const Map before = ed.map();
@@ -923,7 +1205,7 @@ void gui() {
     QApplication::sendEvent(canvas, &leave);
     CHECK(fifth->accessibleDescription() == "1 tile");
     trigger("Select");
-    auto *fourthEye = fourth->findChild<QToolButton *>();
+    auto *fourthEye = fourth->findChild<QToolButton *>("layerEye");
     QTest::mouseClick(fourthEye, Qt::LeftButton);
     QTest::mouseClick(canvas, Qt::LeftButton, {}, {12 * Tile + 8, 6 * Tile + 8});
     trigger("Cut");
@@ -1236,6 +1518,8 @@ Main.scene = new class {
     ed.hide();
 }
 } // namespace
+void onlineTests();
+void onlineGuiTests();
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     styleEditor();
@@ -1243,13 +1527,17 @@ int main(int argc, char **argv) {
         drawing();
         storage();
         upperLayers();
+        checkPrefabsAndCollisions();
         trees();
         atmosphere();
         gameplay();
         scripting();
         behaviours();
         definitions();
+        layerTools();
         gui();
+        onlineTests();
+        onlineGuiTests();
     } catch (const std::exception &e) {
         std::cerr << e.what() << std::endl;
         return 1;

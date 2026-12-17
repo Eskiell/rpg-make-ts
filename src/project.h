@@ -4,11 +4,15 @@
 #include <QRect>
 #include <QSet>
 #include <array>
+#include <bitset>
 #include <optional>
 
 namespace rpg {
 constexpr int Tile = 32, Columns = 8, BuiltinRows = 18, Builtins = Columns * BuiltinRows;
 constexpr int TileLayerCount = 5;
+// The last bit represents the Events tab.
+using LayerMask = std::bitset<TileLayerCount + 1>;
+constexpr int MaxPrefabs = 256;
 constexpr int TreeTop = 32, TreeBase = TreeTop + 2 * Columns;
 constexpr int MaxExtent = 300, MaxMaps = 200, MaxRows = 512;
 inline QRect cellRange(QPoint a, QPoint b) {
@@ -17,6 +21,8 @@ inline QRect cellRange(QPoint a, QPoint b) {
 enum class Tool { Pencil, Rectangle, Ellipse, Fill, Select, Eraser };
 enum class CommandType { Message, Transfer, Switch, Item, Battle, Recover, Script };
 enum Passage : quint8 { Open, Block, Inherit };
+enum class Collision { Free, Terrain, SolidEvent, ConditionalEvent };
+enum class Placement { Ready, Outside, Protected, EventConflict };
 struct Command {
     CommandType type = CommandType::Message;
     QString text;
@@ -69,6 +75,10 @@ struct Map {
     void resize(QSize dimensions);
     Stamp sample(int layer, QRect rect) const;
     void paint(int layer, Tool tool, QPoint start, QPoint end, const Stamp &brush);
+    LayerMask contentLayers() const;
+    Map extract(QRect area, LayerMask include) const;
+    Placement canPlace(const Map &patch, QPoint at, LayerMask include) const;
+    Placement place(const Map &patch, QPoint at, LayerMask include);
     bool operator==(const Map &) const = default;
 };
 struct Item {
@@ -94,6 +104,8 @@ QList<Script> starterScripts();
 
 struct Project {
     QList<Script> scripts = starterScripts();
+    QString worldId;
+    bool multiplayerMenu = false;
     QString title = "New Adventure", hero = "Rowan";
     int hp = 50, attack = 12, graphic = 2;
     QList<Item> items = {{"Potion", 25}, {"Elixir", 100}};
@@ -102,10 +114,12 @@ struct Project {
     QList<quint8> passage;
     QSet<int> aboveCharacters;
     QMap<int, Map> maps;
+    QList<Map> prefabs;
     int startMap = 1;
     QPoint start = {9, 7};
     Project();
     bool references(int id, QSize newSize = {}) const;
+    Collision collisionAt(const Map &map, QPoint cell) const;
     bool addSheet(QString name, const QImage &image);
     static Project sample();
 };

@@ -1,12 +1,8 @@
 #pragma once
 #include "project.h"
 #include <QPainter>
-#include <bitset>
 
 namespace rpg {
-// The last bit represents the Events tab.
-using LayerMask = std::bitset<TileLayerCount + 1>;
-
 QImage villageTiles();
 void drawEffects(QPainter &painter, const MapEffects &effects, QPoint scroll, double seconds);
 void drawTransition(QPainter &painter, const QImage &from, const QImage &to, const QString &type,

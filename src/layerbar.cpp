@@ -9,20 +9,37 @@
 #include <algorithm>
 
 namespace rpg {
-class LayerEye final : public QToolButton {
+class LayerControl final : public QToolButton {
+    const bool lock;
+
   public:
-    explicit LayerEye(QToolButton *tab) : QToolButton(tab) {
+    std::function<void()> isolate;
+    LayerControl(QToolButton *tab, bool isLock) : QToolButton(tab), lock(isLock) {
+        setObjectName(lock ? "layerLock" : "layerEye");
         setCheckable(true);
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::TabFocus);
     }
 
   private:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (isolate && event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::AltModifier)) {
+            isolate();
+            event->accept();
+            return;
+        }
+        QToolButton::mousePressEvent(event);
+    }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         const bool active = static_cast<QToolButton *>(parentWidget())->isChecked();
-        const QColor ink = active ? Qt::white : isChecked() ? QColor("#385675") : QColor("#8e4747");
+        const QColor ink = lock          ? (isChecked() ? (active ? QColor("#ffdb7a") : QColor("#a65b00"))
+                                            : active    ? QColor("#cee1ff")
+                                                        : QColor("#78889d"))
+                           : active      ? Qt::white
+                           : isChecked() ? QColor("#385675")
+                                         : QColor("#8e4747");
         if (!isEnabled())
             p.setOpacity(0.45);
         if (isEnabled() && (underMouse() || isDown() || hasFocus())) {
@@ -35,6 +52,22 @@ class LayerEye final : public QToolButton {
         p.translate(width() / 2., height() / 2.);
         p.setPen(QPen(ink, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.setBrush(Qt::NoBrush);
+        if (lock) {
+            QPainterPath shackle;
+            shackle.moveTo(-4, -1);
+            shackle.lineTo(-4, -4);
+            shackle.cubicTo(-4, -9, 4, -9, 4, -4);
+            if (isChecked())
+                shackle.lineTo(4, -1);
+            p.drawPath(shackle);
+            if (isChecked())
+                p.setBrush(ink);
+            p.drawRoundedRect(QRectF(-6, -1, 12, 8), 1.7, 1.7);
+            if (isChecked())
+                p.setPen(QPen(active ? QColor("#243c65") : Qt::white, 2, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(0, 2, 0, 4);
+            return;
+        }
         QPainterPath eye;
         eye.moveTo(-8.5, 0);
         eye.cubicTo(-4, -7.5, 4, -7.5, 8.5, 0);
@@ -56,13 +89,19 @@ class LayerButton final : public QToolButton {
     bool inspecting = false, shown = true;
 
     bool hitButton(const QPoint &pos) const override {
-        return !eye->geometry().contains(pos) && QToolButton::hitButton(pos);
+        return !eye->geometry().contains(pos) && !lock->geometry().contains(pos) &&
+               QToolButton::hitButton(pos);
     }
 
     void resizeEvent(QResizeEvent *event) override {
         QToolButton::resizeEvent(event);
-        const int eyeWidth = width() < 120 ? 24 : 28;
-        eye->setGeometry(width() - eyeWidth - 2, 2, eyeWidth, height() - 4);
+        if (width() < 155) {
+            eye->setGeometry(width() - 26, 1, 24, 21);
+            lock->setGeometry(width() - 26, 22, 24, 21);
+        } else {
+            eye->setGeometry(width() - 28, 2, 26, height() - 4);
+            lock->setGeometry(width() - 52, 2, 24, height() - 4);
+        }
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
@@ -97,7 +136,7 @@ class LayerButton final : public QToolButton {
             left = image.right() + (compact ? 4 : 6);
         }
 
-        const int available = eye->x() - left - 1;
+        const int available = lock->x() - left - 1;
         auto font = p.font();
         font.setPixelSize(compact ? 11 : 13);
         font.setBold(true);
@@ -135,7 +174,8 @@ class LayerButton final : public QToolButton {
     }
 
   public:
-    LayerEye *const eye = new LayerEye(this);
+    LayerControl *const eye = new LayerControl(this, false);
+    LayerControl *const lock = new LayerControl(this, true);
     std::function<void()> rename;
     LayerButton(QAction *mode, bool isEvents) : events(isEvents) {
         setDefaultAction(mode);
@@ -145,17 +185,21 @@ class LayerButton final : public QToolButton {
         setIconSize({28, 28});
         key = mode->shortcut().toString(QKeySequence::NativeText);
     }
-    void display(const QString &label, bool visible, bool canToggle) {
-        if (title != label || shown != visible || eye->isEnabled() != canToggle) {
+    void display(const QString &label, bool visible, bool canToggle, bool locked) {
+        lock->setChecked(locked);
+        lock->setAccessibleName("Lock " + label);
+        lock->setToolTip(QString("<qt>%1 %2</qt>").arg(locked ? "Unlock" : "Lock", label.toHtmlEscaped()));
+        if (title != label || shown != visible || eye->isChecked() != visible ||
+            eye->isEnabled() != canToggle) {
             title = label;
             shown = visible;
             setAccessibleName(title);
             eye->setAccessibleName("Show " + title);
             eye->setChecked(visible);
             eye->setEnabled(canToggle);
-            eye->setToolTip(
-                canToggle ? QString("<qt>%1 %2</qt>").arg(visible ? "Hide" : "Show", title.toHtmlEscaped())
-                          : "Hidden by Hide above (H)");
+            eye->setToolTip(canToggle ? QString("<qt>%1 %2<br>Alt/Option-click to isolate or restore</qt>")
+                                            .arg(visible ? "Hide" : "Show", title.toHtmlEscaped())
+                                      : "Hidden by Hide above (H)");
             defaultAction()->setToolTip("<qt>" + title.toHtmlEscaped() + " (" + key + ")" +
                                         (rename ? "<br>Double-click to rename this layer" : "") + "</qt>");
         }
@@ -198,6 +242,9 @@ void Editor::createLayerBar(QGridLayout *layout) {
     strip->setSpacing(3);
     for (int i = 0; i < modes.size(); ++i) {
         auto *button = new LayerButton(modes[i], i == TileLayerCount);
+        button->eye->isolate = [this, i] { isolateLayer(i); };
+        connect(button->lock, &QToolButton::clicked, this,
+                [this, i](bool locked) { setLayerLocked(i, locked); });
         connect(button->eye, &QToolButton::clicked, this,
                 [this, i](bool visible) { setLayerVisible(i, visible); });
         button->setObjectName(i == TileLayerCount ? "eventsTab" : QString("layerTab%1").arg(i + 1));
@@ -210,23 +257,50 @@ void Editor::createLayerBar(QGridLayout *layout) {
 }
 
 LayerMask Editor::hiddenLayers() const {
-    auto hidden = hiddenByMap.value(active);
+    if (soloLayer >= 0) {
+        LayerMask hidden;
+        hidden.set();
+        hidden.reset(soloLayer);
+        return hidden;
+    }
+    auto hidden = layerStates.value(active).hidden;
     if (hideHigher->isChecked())
         for (int i = mode + 1; i <= TileLayerCount; ++i)
             hidden.set(i);
     return hidden;
 }
 
+void Editor::isolateLayer(int index) {
+    if (soloLayer == index) {
+        soloLayer = -1;
+        chooseMode(previousMode);
+        return;
+    }
+    if (soloLayer < 0)
+        previousMode = mode;
+    soloLayer = index;
+    chooseMode(index);
+}
+
+void Editor::setLayerLocked(int index, bool locked) {
+    layerStates[active].locked.set(index, locked);
+    if (locked && index == mode && !canvas->placingPrefab())
+        canvas->reset();
+    updateInfo();
+    canvas->update();
+}
+
 void Editor::setLayerVisible(int index, bool visible) {
-    hiddenByMap[active].set(index, !visible);
-    if (index == mode && !visible)
+    soloLayer = -1;
+    layerStates[active].hidden.set(index, !visible);
+    if (index == mode && !visible && !canvas->placingPrefab())
         canvas->reset();
     updateInfo();
     canvas->update();
 }
 
 void Editor::renameLayer(int index) {
-    if (index < 0 || index >= TileLayerCount)
+    if (index < 0 || index >= TileLayerCount || lockedLayers()[index])
         return;
     QInputDialog dialog(this);
     dialog.setWindowTitle("Rename Layer");
@@ -251,9 +325,14 @@ void Editor::updateTileCounts() {
 
 void Editor::updateLayerBar() {
     const auto hidden = hiddenLayers();
-    for (auto *action : {cut, copy, paste, erase})
-        action->setEnabled(!hidden[mode]);
-    const auto cursor = hidden[mode] ? Qt::ForbiddenCursor : Qt::CrossCursor;
+    const auto locked = lockedLayers();
+    copy->setEnabled(!hidden[mode]);
+    for (auto *action : {cut, paste, erase})
+        action->setEnabled(!hidden[mode] && !locked[mode]);
+    renameAction->setEnabled(!editingEvents() && !locked[mode]);
+    hideHigher->setEnabled(!editingEvents() && soloLayer < 0);
+    const bool blocked = hidden[mode] || (locked[mode] && (editingEvents() || tool != Tool::Select));
+    const auto cursor = blocked && !canvas->placingPrefab() ? Qt::ForbiddenCursor : Qt::CrossCursor;
     if (canvas->cursor().shape() != cursor)
         canvas->setCursor(cursor);
     const auto &m = map();
@@ -284,7 +363,8 @@ void Editor::updateLayerBar() {
                 title = QString("%1 · %2").arg(i + 1).arg(m.layerNames[i]);
             button->setTileInfo(tileCounts[i], overMap ? m.tile(i, cell) : 0);
         }
-        button->display(title, !hidden[i], !hideHigher->isChecked() || i <= mode);
+        button->display(title, !hidden[i], soloLayer >= 0 || !hideHigher->isChecked() || i <= mode,
+                        locked[i]);
     }
 }
 } // namespace rpg

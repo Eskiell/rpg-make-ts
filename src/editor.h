@@ -39,11 +39,23 @@ class Editor : public QMainWindow {
     QScrollArea *scroll, *paletteScroll;
     QLabel *mapInfo, *location, *hint, *modeInfo;
     QAction *grid, *dim, *hideHigher, *erase, *copy, *paste, *cut;
+    QAction *onlineMenu;
+    QAction *collisions, *savePrefabAction, *renameAction;
     QList<QAction *> modes, tools;
     QList<LayerButton *> layerButtons;
-    QMap<int, LayerMask> hiddenByMap;
+    struct LayerState {
+        LayerMask hidden, locked;
+    };
+    QMap<int, LayerState> layerStates;
+    int soloLayer = -1, previousMode = 0;
     std::array<int, TileLayerCount> tileCounts{};
     LayerMask hiddenLayers() const;
+    LayerMask lockedLayers() const { return layerStates.value(active).locked; }
+    LayerMask protectedLayers() const { return hiddenLayers() | lockedLayers(); }
+    void isolateLayer(int index);
+    void setLayerLocked(int index, bool locked);
+    void savePrefab();
+    void openPrefabs();
     void setLayerVisible(int index, bool visible);
     void updateTileCounts();
     void createActions();
@@ -94,12 +106,22 @@ class Canvas : public QWidget {
     void pasteArea();
     void eraseArea();
     void changeScale(int value);
+    void beginPrefab(int index);
+    bool placingPrefab() const { return prefabIndex >= 0; }
+    QString prefabHint() const;
 
   private:
     Editor &editor;
     std::optional<Map> preview;
     QMap<int, Stamp> clipboard;
     std::optional<Event> copiedEvent;
+    int prefabIndex = -1;
+    LayerMask prefabLayers;
+    QPoint pickedCell{-1, -1};
+    void pickLayer(QPoint at);
+    void drawPrefab(QPainter &p, QRect area);
+    void placePrefab(QPoint at);
+    void drawCollisions(QPainter &p, const Map &map, QRect area);
     bool dragging = false, placing = false, sampling = false;
     QPoint origin, previous;
     QPoint cell(QPoint pos) const;

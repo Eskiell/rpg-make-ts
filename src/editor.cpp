@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "dialogs.h"
+#include "online.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -17,6 +18,7 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QToolBar>
+#include <QToolButton>
 
 namespace rpg {
 namespace {
@@ -183,7 +185,8 @@ void Editor::createActions() {
         canvas->update();
     });
     action(v, "Show All Layers", "", {}, [this] {
-        hiddenByMap.remove(active);
+        soloLayer = -1;
+        layerStates[active].hidden.reset();
         hideHigher->setChecked(false);
         updateInfo();
         canvas->update();
@@ -208,8 +211,7 @@ void Editor::createActions() {
     addMode("Events", "events", Qt::Key_F8);
     modes[0]->setChecked(true);
     modeMenu->addSeparator();
-    auto *rename = action(modeMenu, "Rename Layer…", "", Qt::Key_F2, [this] { renameLayer(mode); });
-    connect(modes.last(), &QAction::toggled, rename, &QAction::setDisabled);
+    renameAction = action(modeMenu, "Rename Layer…", "", Qt::Key_F2, [this] { renameLayer(mode); });
     auto *draw = menuBar()->addMenu("&Draw");
     bar->addSeparator();
     auto *pens = new QActionGroup(this);
@@ -222,6 +224,21 @@ void Editor::createActions() {
         tools.append(a);
     }
     tools[0]->setChecked(true);
+    bar->addSeparator();
+    collisions = action(v, "Collisions", "collisions", Qt::Key_C, [this] {
+        updateInfo();
+        canvas->update();
+    });
+    collisions->setCheckable(true);
+    collisions->setToolTip("Show collisions (C) — red blocks movement, amber depends on a switch");
+    collisions->setStatusTip(collisions->toolTip());
+    auto *prefabs = menuBar()->addMenu("Pre&fabs");
+    savePrefabAction = action(prefabs, "Save Selection as Prefab…", "", Qt::CTRL | Qt::SHIFT | Qt::Key_P,
+                              [this] { savePrefab(); });
+    auto *library = action(prefabs, "Prefab Library…", "prefabs", Qt::Key_B, [this] { openPrefabs(); });
+    for (auto *a : {collisions, library})
+        if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(a)))
+            button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto *zoom = menuBar()->addMenu("&Scale");
     bar->addSeparator();
     auto *scales = new QActionGroup(this);
@@ -246,6 +263,16 @@ void Editor::createActions() {
     auto *game = menuBar()->addMenu("&Game");
     bar->addSeparator();
     action(game, "Playtest", "play", Qt::Key_F12, [this] { testGame(); });
+    auto *online = action(game, "Multiplayer…", "online", Qt::SHIFT | Qt::Key_F12,
+                          [this] { multiplayerDialog(this, project); });
+    if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(online)))
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    onlineMenu = action(game, "Multiplayer Menu in Exported Game", "", {}, [this](bool enabled) {
+        auto next = project;
+        next.multiplayerMenu = enabled;
+        commit(next, active, "Multiplayer Menu", false);
+    });
+    onlineMenu->setCheckable(true);
     action(game, "Change Title…", "", {}, [this] {
         bool ok = false;
         QString name =
@@ -266,13 +293,16 @@ void Editor::createActions() {
             "Hover over the map to see tile IDs and event previews. Double-click a layer or press F2 to name "
             "it.\n"
             "Click an eye to hide or show a layer. View → Show All Layers restores the map.\n"
+            "Click a padlock to protect a layer. Alt/Option-click an eye to isolate or restore.\n"
+            "Alt/Option-click a cell to cycle through its visible layers. C shows collisions.\n"
+            "Select an area with S, then use Prefabs → Save Selection as Prefab. B opens the library.\n"
             "D   Dim other layers     H   Hide higher layers\n"
             "F5, F6, F7   Edit layers 1–3\nShift+F5, Shift+F6   Edit layers 4–5\n"
             "F8   Edit events. Double-click a cell or right-click for a starting "
             "position.\n"
             "F9   Edit passage and draw order in Tilesets. Right-click a palette tile for quick access.\n"
             "F10   Manage PNG tilesets\nF11   Edit TypeScript "
-            "scripts\nF12   Playtest\n\n"
+            "scripts\nF12   Playtest     Shift+F12   Multiplayer\n\n"
             "Right-click the map tree to add a map. Double-click a map to change its size, fog, "
             "particles or entry transition.\n\n"
             "Play with arrow keys, Space or Enter to interact, I for inventory and Esc to return.");
@@ -280,10 +310,12 @@ void Editor::createActions() {
     action(help, "About RPG Make TS", "", {}, [this] {
         QMessageBox::about(
             this, "About RPG Make TS",
-            "RPG Make TS 0.12.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
+            "RPG Make TS 0.14.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
     });
 }
 void Editor::chooseMode(int index) {
+    if (index != soloLayer)
+        soloLayer = -1;
     mode = index;
     modes[mode]->setChecked(true);
     canvas->reset();
@@ -318,8 +350,35 @@ void Editor::updateInfo() {
         m.bounds().contains(cell)
             ? QString("%1, %2").arg(cell.x(), 3, 10, QChar('0')).arg(cell.y(), 3, 10, QChar('0'))
             : "");
-    if (hiddenLayers()[mode])
+    if (const auto message = canvas->prefabHint(); !message.isEmpty())
+        hint->setText(message);
+    else if (hiddenLayers()[mode])
         hint->setText("This layer is hidden. Click its eye to edit it.");
+    else if (lockedLayers()[mode])
+        hint->setText("Layer locked. Click the padlock to edit it.");
+    else if (collisions->isChecked()) {
+        QString message = "Red blocks movement. Amber depends on a switch.";
+        if (m.bounds().contains(cell))
+            switch (project.collisionAt(m, cell)) {
+            case Collision::Free:
+                message = "Walkable";
+                break;
+            case Collision::Terrain:
+                message = "Blocked by tile passage or missing ground";
+                break;
+            case Collision::SolidEvent:
+                message = "Blocked by solid event";
+                break;
+            case Collision::ConditionalEvent:
+                message = "Solid when its event switch is on";
+                break;
+            }
+        hint->setText("Collisions (C)    •    " + message);
+    } else if (soloLayer >= 0)
+        hint->setText("Isolated layer. Alt/Option-click its eye to restore the previous view.");
+    else if (tool == Tool::Select && !editingEvents())
+        hint->setText(
+            "Select an area and right-click to save a prefab. Locked and hidden layers are protected.");
     else if (editingEvents())
         hint->setText("Double-click to edit an event. Right-click to set the starting position.");
     else
@@ -329,6 +388,7 @@ void Editor::updateInfo() {
                           .arg(brush.height()));
 }
 void Editor::switchMap(int id) {
+    soloLayer = -1;
     active = id;
     updateTileCounts();
     canvas->reset();
@@ -337,6 +397,7 @@ void Editor::switchMap(int id) {
     updateInfo();
 }
 void Editor::refresh(bool rebuild) {
+    onlineMenu->setChecked(project.multiplayerMenu);
     updateTileCounts();
     if (rebuild) {
         setWindowTitle(project.title + "[*] — RPG Make TS");
@@ -377,8 +438,10 @@ void Editor::commit(Project next, int id, const QString &label, bool rebuild) {
         int target = redo ? id : old;
         bool sheetsChanged = project.passage.size() != (redo ? next : previous).passage.size();
         project = redo ? next : previous;
-        hiddenByMap.removeIf([this](auto it) { return !project.maps.contains(it.key()); });
+        layerStates.removeIf([this](auto it) { return !project.maps.contains(it.key()); });
         bool switched = active != target;
+        if (switched)
+            soloLayer = -1;
         active = target;
         if (sheetsChanged)
             canvas->reset(true);
@@ -468,9 +531,9 @@ void Editor::mapDialog(int id, int parent) {
     while (dlg.exec() == QDialog::Accepted) {
         QSize size(w.value(), h.value());
         if (name.text().trimmed().isEmpty() || project.references(key, size)) {
-            QMessageBox::warning(
-                this, "Map Properties",
-                "Enter a name and keep all player start and transfer destinations inside the map.");
+            QMessageBox::warning(this, "Map Properties",
+                                 "Enter a name and keep the player start and all map or prefab transfer "
+                                 "destinations inside the map.");
             continue;
         }
         if ((size.width() < m.size.width() || size.height() < m.size.height()) &&
@@ -489,8 +552,9 @@ void Editor::mapDialog(int id, int parent) {
 }
 void Editor::removeMap(int id) {
     if (project.references(id)) {
-        QMessageBox::warning(this, "Delete Map",
-                             "Move the player start and remove transfers to this map before deleting it.");
+        QMessageBox::warning(
+            this, "Delete Map",
+            "Move the player start and remove map or prefab transfers to this map before deleting it.");
         return;
     }
     if (QMessageBox::question(this, "Delete Map",
@@ -505,6 +569,8 @@ void Editor::removeMap(int id) {
     commit(p, parent ? parent : p.startMap, "Delete Map");
 }
 void Editor::editEvent(QPoint pos) {
+    if (protectedLayers()[TileLayerCount])
+        return;
     Map m = map();
     int cell = m.key(pos);
     Event e = m.events.value(cell);
@@ -516,7 +582,8 @@ void Editor::editEvent(QPoint pos) {
     }
 }
 void Editor::load(Project next, QString path) {
-    hiddenByMap.clear();
+    layerStates.clear();
+    soloLayer = -1;
     project = std::move(next);
     file = path;
     active = project.startMap;
