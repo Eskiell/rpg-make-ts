@@ -4,6 +4,9 @@
 
 namespace rpg {
 QImage villageTiles();
+void drawEffects(QPainter &painter, const MapEffects &effects, QPoint scroll, double seconds);
+void drawTransition(QPainter &painter, const QImage &from, const QImage &to, const QString &type,
+                    double progress);
 QImage sprite(int graphic, int direction = 0, int step = 0);
 class Tiles {
     QImage atlas;

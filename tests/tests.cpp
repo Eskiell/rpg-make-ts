@@ -1,3 +1,4 @@
+#include "dialogs.h"
 #include "editor.h"
 #include "play.h"
 #include "scripts.h"
@@ -48,6 +49,15 @@ void storage() {
     project.aboveCharacters.insert(Builtins + 1);
     project.aboveCharacters.remove(32);
     project.passage[32] = Block;
+    auto &effects = project.maps[1].effects;
+    effects.fogTexture = QImage(32, 32, QImage::Format_ARGB32_Premultiplied);
+    effects.fogTexture.fill(QColor(255, 255, 255, 92));
+    effects.fogOpacity = 58;
+    effects.fogY = -12;
+    effects.particles = "rain";
+    effects.transition = "iris";
+    effects.duration = 800;
+    CHECK(!runtimeData(project)["maps"].toArray().at(0).toObject()["effects"].toObject().contains("texture"));
     project.maps[1].set(0, {1, 2}, Builtins + 1);
     project.title = "The Sky — 星";
     CHECK(saveProject(project, path, error));
@@ -78,6 +88,11 @@ void storage() {
     };
     auto legacy = json;
     legacy.remove("aboveCharacters");
+    auto legacyMaps = legacy["maps"].toArray();
+    auto firstMap = legacyMaps.at(0).toObject();
+    firstMap.remove("effects");
+    legacyMaps[0] = firstMap;
+    legacy["maps"] = legacyMaps;
     auto oldPassage = legacy["passage"].toArray();
     for (int id = 32; id < 56; ++id)
         oldPassage[id] = Block;
@@ -89,6 +104,7 @@ void storage() {
     CHECK(upgraded->aboveCharacters.contains(32) && !upgraded->aboveCharacters.contains(48));
     CHECK(upgraded->passage[34] == Open && upgraded->passage[35] == Block);
     CHECK(upgraded->scripts == project.scripts);
+    CHECK(upgraded->maps[1].effects == MapEffects{});
     auto rejectProject = [&](QJsonObject invalid) {
         writeProject(invalid);
         CHECK(!loadProject(path, error));
@@ -96,6 +112,17 @@ void storage() {
     auto invalidOrder = json;
     invalidOrder["aboveCharacters"] = QJsonArray{int(project.passage.size())};
     rejectProject(invalidOrder);
+    for (const auto key : {"texture", "fogX", "count", "particles", "transition", "duration"}) {
+        auto broken = json;
+        auto maps = json["maps"].toArray();
+        auto first = maps.at(0).toObject();
+        auto settings = first["effects"].toObject();
+        settings[key] = "invalid";
+        first["effects"] = settings;
+        maps[0] = first;
+        broken["maps"] = maps;
+        rejectProject(broken);
+    }
     for (const auto &key : {"format", "language", "scripts"}) {
         auto incomplete = json;
         incomplete.remove(key);
@@ -212,6 +239,105 @@ void trees() {
     cover.fillRect(281, 56, 8, 8, Qt::green);
     cover.end();
     CHECK(covered == plain);
+}
+void atmosphere() {
+    Project project = Project::sample();
+    project.start = {6, 8};
+    auto &mist = project.maps[1].effects;
+    mist.fogOpacity = 52;
+    mist.particles = "fireflies";
+    mist.count = 75;
+    mist.transition = "crossfade";
+    mist.duration = 900;
+    auto &inn = project.maps[2].effects;
+    inn.transition = "iris";
+    inn.duration = 800;
+    auto &grove = project.maps[3].effects;
+    grove.particles = "leaves";
+    grove.wind = 45;
+    grove.transition = "fade";
+    auto copy = project.maps[1];
+    copy.resize({20, 18});
+    CHECK(copy.effects == mist);
+    const auto out = qEnvironmentVariable("RPG_PREVIEWS");
+    if (!out.isEmpty()) {
+        QString error;
+        CHECK(saveProject(project, out + "/weather.rpgw", error));
+    }
+    TestGame game(project);
+    auto first = game.tick();
+    auto command = first.draws.at(0).toArray();
+    CHECK(command.at(4) == 52 && command.at(8) == "fireflies" && command.at(12) == "crossfade");
+    const Tiles tiles(project);
+    auto render = [&](const Frame &frame, double t) {
+        QImage image(640, 480, QImage::Format_ARGB32_Premultiplied);
+        QPainter p(&image);
+        drawFrame(p, project, tiles, frame, t);
+        p.end();
+        return image;
+    };
+    auto outdoors = render(first, 0);
+    CHECK(outdoors != render(first, 1));
+    if (!out.isEmpty())
+        CHECK(outdoors.save(out + "/fog.png"));
+    game.execute("Main::$map->setFog(0); Main::$map->setParticles('none');");
+    const auto clear = game.tick();
+    CHECK(render(clear, 0) == render(clear, 1));
+    for (const auto &kind : MapEffects::Presets.mid(1)) {
+        game.execute("Main::$map->setParticles('" + kind + "', 80, -12, 120);");
+        auto frame = game.tick();
+        CHECK(frame.draws.at(0).toArray().at(8) == kind);
+        CHECK(render(frame, 0) != render(frame, 1));
+    }
+    game.execute("Main::$player->transfer(2, 9, 11, 'wipe', 450);");
+    auto second = game.tick();
+    command = second.draws.at(0).toArray();
+    CHECK(command.at(12) == "wipe" && command.at(13) == 450 && command.at(8) == "none");
+    CHECK(game.tick().draws.at(0).toArray().at(12) == "iris");
+    game.execute("Main::$player->transfer(1, 6, 8);");
+    command = game.tick().draws.at(0).toArray();
+    CHECK(command.at(12) == "crossfade" && command.at(8) == "leaves");
+    game.tick("up");
+    game.expect("Main::$map->mapId === 2");
+    CHECK(game.tick().draws.at(0).toArray().at(12) == "iris");
+    const auto indoors = render(second, 0);
+    for (const auto &mode : MapEffects::Transitions.mid(1)) {
+        auto blend = [&](double t) {
+            QImage result(outdoors.size(), outdoors.format());
+            QPainter p(&result);
+            drawTransition(p, outdoors, indoors, mode, t);
+            p.end();
+            return result;
+        };
+        CHECK(blend(0) == outdoors);
+        CHECK(blend(1) == indoors);
+        const auto middle = blend(.5);
+        CHECK(middle != outdoors && middle != indoors);
+    }
+    // Walk into the inn and check the actual player reveals the destination from left to right.
+    mist = {};
+    inn.transition = "wipe";
+    inn.duration = 650;
+    bool entered = false;
+    QTimer::singleShot(90, [&] {
+        auto *w = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!w)
+            return;
+        const QRect left(0, 80, 64, 300), right(576, 80, 64, 300);
+        const auto before = w->grab().toImage();
+        QTest::keyClick(w, Qt::Key_Up);
+        QTest::qWait(240);
+        const auto during = w->grab().toImage();
+        QTest::qWait(590);
+        const auto after = w->grab().toImage();
+        entered = before.copy(left) != after.copy(left) && during.copy(left) == after.copy(left) &&
+                  before.copy(right) != after.copy(right) && during.copy(right) == before.copy(right);
+        if (!out.isEmpty())
+            during.save(out + "/entry-wipe.png");
+        w->reject();
+    });
+    requirePhp(playtest(nullptr, project));
+    CHECK(entered);
 }
 void gameplay() {
     TestGame run(Project::sample());
@@ -845,6 +971,34 @@ Main::$scene = new class {
     dialog("Playtest", "game");
     trigger("Playtest");
     CHECK(dialogSeen);
+    bool effectsOk = false;
+    QTimer::singleShot(80, &ed, [&] {
+        auto *w = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!w)
+            return;
+        auto *opacity = w->findChild<QSpinBox *>("fogOpacity");
+        auto *particles = w->findChild<QComboBox *>("particles");
+        auto *transition = w->findChild<QComboBox *>("transition");
+        auto *preview = w->findChild<QWidget *>("mapPreview");
+        auto *play = w->findChild<QPushButton *>("transitionPreview");
+        if (!opacity || !particles || !transition || !preview || !play) {
+            w->reject();
+            return;
+        }
+        opacity->setValue(50);
+        particles->setCurrentText("Fireflies");
+        transition->setCurrentText("Iris");
+        capture(w, "map-effects");
+        const auto before = preview->grab().toImage();
+        play->click();
+        effectsOk = play->isEnabled() && preview->grab().toImage() != before;
+        w->accept();
+    });
+    trigger("Map Properties…");
+    CHECK(effectsOk && ed.map().effects.transition == "iris" && ed.map().effects.fogOpacity == 50 &&
+          ed.map().effects.particles == "fireflies");
+    trigger("Undo");
+    CHECK(ed.map().effects == MapEffects{});
     dialog("New Map", "new-map", true);
     trigger("New Map…");
     CHECK(dialogSeen && ed.document().maps.size() == 4);
@@ -860,6 +1014,7 @@ int main(int argc, char **argv) {
         drawing();
         storage();
         trees();
+        atmosphere();
         gameplay();
         scripting();
         behaviours();

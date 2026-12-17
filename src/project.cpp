@@ -13,6 +13,7 @@ void Map::set(int layer, QPoint p, int id) {
 void Map::resize(QSize dimensions) {
     Map result(name, dimensions);
     result.parent = parent;
+    result.effects = effects;
     for (int l = 0; l < 3; ++l)
         for (int y = 0; y < qMin(size.height(), dimensions.height()); ++y)
             std::copy_n(layers[l].cbegin() + y * size.width(), qMin(size.width(), dimensions.width()),

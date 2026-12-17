@@ -6,6 +6,7 @@ class Graphics
     const HEIGHT = 480;
     public static int $frameCount = 0;
     public static array $commands = [];
+    public static ?array $nextTransition = null;
 
     public static function update(): void
     {
@@ -15,7 +16,15 @@ class Graphics
 
     public static function map(int $id, int $scrollX, int $scrollY): void
     {
-        self::$commands[] = ['map', $id, $scrollX, $scrollY];
+        $map = ['map', $id, $scrollX, $scrollY];
+        $fx = RPG_Data::$maps[$id]['effects'] ?? null;
+        if ($fx !== null) {
+            [$transition, $duration] = self::$nextTransition ?? [$fx['transition'], $fx['duration']];
+            self::$nextTransition = null;
+            array_push($map, $fx['fogOpacity'], $fx['fogZoom'], $fx['fogX'], $fx['fogY'],
+                $fx['particles'], $fx['count'], $fx['wind'], $fx['speed'], $transition, $duration);
+        }
+        self::$commands[] = $map;
     }
 
     public static function sprite(

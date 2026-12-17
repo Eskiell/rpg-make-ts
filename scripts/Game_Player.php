@@ -9,13 +9,18 @@ class Game_Player extends Game_Character
         return Main::$party->actors[0];
     }
 
-    public function transfer(int $mapId, int $x, int $y): void
-    {
+    public function transfer(
+        int $mapId, int $x, int $y, ?string $transition = null, int $duration = 600
+    ): void {
         $map = RPG_Data::$maps[$mapId] ?? null;
         if (!$map || $x < 0 || $y < 0 || $x >= $map['width'] || $y >= $map['height']) {
             throw new InvalidArgumentException("Invalid destination on map $mapId");
         }
         if (Main::$map->mapId !== $mapId) {
+            if ($transition !== null && !in_array($transition, ['instant', 'fade', 'white', 'crossfade', 'wipe', 'iris'], true)) {
+                throw new InvalidArgumentException("Unknown transition $transition");
+            }
+            Graphics::$nextTransition = $transition === null ? null : [$transition, max(100, min(5000, $duration))];
             Main::$map->setup($mapId);
         }
         $this->moveTo($x, $y);

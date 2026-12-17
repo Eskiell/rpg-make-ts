@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RPGMakePHP VERSION 0.7.0 LANGUAGES C CXX)
+project(RPGMakePHP VERSION 0.8.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -8,7 +8,8 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 add_library(rpg_core STATIC
     src/scripts.cpp src/starter.cpp src/scripteditor.cpp
     src/project.cpp src/package.cpp src/storage.cpp src/tiles.cpp src/art.cpp
-    src/editor.cpp src/canvas.cpp src/dialogs.cpp src/play.cpp src/icons.cpp)
+    src/editor.cpp src/canvas.cpp src/dialogs.cpp src/play.cpp src/icons.cpp
+    src/effects.cpp src/effectseditor.cpp)
 file(GLOB game_scripts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.php")
 qt_add_resources(rpg_core "game_scripts"
     PREFIX "/php" BASE "${CMAKE_CURRENT_SOURCE_DIR}/scripts" FILES ${game_scripts})
