@@ -30,6 +30,28 @@ class Game_Map
         }
     }
 
+    // Changes last for this game session, including return visits to this map.
+    public function setFog(int $opacity, int $x = 12, int $y = 0, int $zoom = 100): void
+    {
+        $fx = &RPG_Data::$maps[$this->mapId]['effects'];
+        $fx['fogOpacity'] = max(0, min(100, $opacity));
+        $fx['fogX'] = max(-200, min(200, $x));
+        $fx['fogY'] = max(-200, min(200, $y));
+        $fx['fogZoom'] = max(25, min(400, $zoom));
+    }
+
+    public function setParticles(string $type, int $count = 90, int $wind = 0, int $speed = 100): void
+    {
+        if (!in_array($type, ['none', 'rain', 'snow', 'fireflies', 'embers', 'leaves'], true)) {
+            throw new InvalidArgumentException("Unknown particle type $type");
+        }
+        $fx = &RPG_Data::$maps[$this->mapId]['effects'];
+        $fx['particles'] = $type;
+        $fx['count'] = max(0, min(500, $count));
+        $fx['wind'] = max(-200, min(200, $wind));
+        $fx['speed'] = max(0, min(300, $speed));
+    }
+
     public function valid(int $x, int $y): bool
     {
         return $x >= 0 && $y >= 0 && $x < $this->width && $y < $this->height;

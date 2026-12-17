@@ -264,44 +264,227 @@ bool eventDialog(QWidget *parent, const Project &project, int map, Event &e) {
     return true;
 }
 namespace {
-class PassageView : public QWidget {
-  public:
+class TileRulesGrid : public QWidget {
     Project &project;
     const Tiles &tiles;
-    PassageView(Project &project, const Tiles &tiles) : project(project), tiles(tiles) {
-        setFixedSize(tiles.image().size());
+    QPoint origin;
+    QRect selection;
+
+    QPoint cell(QPoint pos) const {
+        return {qBound(0, pos.x(), width() - 1) / Tile, qBound(0, pos.y(), height() - 1) / Tile};
     }
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        p.fillRect(rect(), QColor(202, 201, 190));
-        p.drawImage(0, 0, tiles.image());
-        p.setRenderHint(QPainter::Antialiasing);
-        for (int i = 1; i < project.passage.size(); ++i) {
-            auto r = Tiles::source(i).adjusted(6, 6, -6, -6);
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(255, 255, 255, 210));
-            p.drawRect(r);
-            p.setPen(QPen(QColor(45, 52, 78), 2));
-            if (project.passage[i] == Open)
-                p.drawEllipse(r.adjusted(3, 3, -3, -3));
-            else if (project.passage[i] == Block) {
-                p.setPen(QPen(QColor(170, 45, 37), 3));
-                r.adjust(4, 4, -4, -4);
-                p.drawLine(r.topLeft(), r.bottomRight());
-                p.drawLine(r.topRight(), r.bottomLeft());
-            } else
-                p.drawLine(r.left() + 4, r.center().y(), r.right() - 4, r.center().y());
-        }
-    }
-    void mousePressEvent(QMouseEvent *e) override {
-        int i = e->pos().y() / Tile * Columns + e->pos().x() / Tile;
-        if (i)
-            project.passage[i] = (project.passage[i] + (e->button() == Qt::LeftButton ? 1 : 2)) % 3;
+    void select(QPoint end) {
+        selection = cellRange(origin, end);
+        changed();
         update();
     }
+    void mousePressEvent(QMouseEvent *e) override {
+        if (e->button() == Qt::LeftButton) {
+            origin = cell(e->pos());
+            select(origin);
+        }
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if (e->buttons() & Qt::LeftButton)
+            select(cell(e->pos()));
+    }
+    void paintEvent(QPaintEvent *event) override {
+        QPainter p(this);
+        p.fillRect(rect(), QColor("#e1e3e5"));
+        p.drawImage(0, 0, tiles.image());
+        p.setRenderHint(QPainter::Antialiasing);
+        int first = qMax(1, event->rect().top() / Tile * Columns);
+        int end = qMin(int(project.passage.size()), (event->rect().bottom() / Tile + 1) * Columns);
+        for (int i = first; i < end; ++i) {
+            const auto tile = Tiles::source(i);
+            p.setPen(QColor(0, 0, 0, 45));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(tile);
+            const auto r = QRect(tile.topLeft() + QPoint(2, 2), QSize(13, 13));
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 255, 255, 230));
+            p.drawRoundedRect(r, 3, 3);
+            const auto mark = r.adjusted(3, 3, -3, -3);
+            p.setBrush(Qt::NoBrush);
+            if (project.passage[i] == Open) {
+                p.setPen(QPen(QColor("#14744b"), 2));
+                p.drawEllipse(mark);
+            } else if (project.passage[i] == Block) {
+                p.setPen(QPen(QColor("#b7292c"), 2));
+                p.drawLine(mark.topLeft(), mark.bottomRight());
+                p.drawLine(mark.topRight(), mark.bottomLeft());
+            } else {
+                p.setPen(QPen(QColor("#4b5662"), 2));
+                p.drawLine(mark.left(), mark.center().y(), mark.right(), mark.center().y());
+            }
+            if (project.aboveCharacters.contains(i)) {
+                auto arrow = r.translated(15, 0);
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor("#2059ae"));
+                p.drawRoundedRect(arrow, 3, 3);
+                p.setPen(QPen(Qt::white, 1.6));
+                auto tip = arrow.center() - QPoint(0, 3);
+                p.drawLine(tip, tip + QPoint(0, 7));
+                p.drawLine(tip, tip + QPoint(-3, 3));
+                p.drawLine(tip, tip + QPoint(3, 3));
+            }
+        }
+        const QRect box(selection.topLeft() * Tile, selection.size() * Tile);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(Qt::white, 3));
+        p.drawRect(box.adjusted(1, 1, -2, -2));
+        p.setPen(QPen(QColor("#1257c2"), 2));
+        p.drawRect(box.adjusted(2, 2, -2, -2));
+    }
+
+  public:
+    std::function<void()> changed;
+    TileRulesGrid(Project &p, const Tiles &tiles, QRect initial)
+        : project(p), tiles(tiles), selection(initial) {
+        setObjectName("tileRulesGrid");
+        setFixedSize(tiles.image().size());
+        setCursor(Qt::CrossCursor);
+    }
+    QList<int> selectedTiles() const {
+        QList<int> ids;
+        for (int y = selection.top(); y <= selection.bottom(); ++y)
+            for (int x = selection.left(); x <= selection.right(); ++x)
+                if (int id = y * Columns + x)
+                    ids.append(id);
+        return ids;
+    }
+    QPixmap preview() const {
+        QPixmap image(10 * Tile, 3 * Tile);
+        QPainter painter(&image);
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 10; ++x)
+                tiles.drawTile(painter, {x, y}, 1, Tile);
+
+        // Show the whole tree when editing just its canopy or trunk.
+        QRect region = selection;
+        const QRect tree(selection.left() / 2 * 2, TreeTop / Columns, 2, 3);
+        if (tree.contains(selection))
+            region = tree;
+        region.setHeight(qMin(region.height(), 3));
+        const QPoint offset((10 - region.width()) / 2, (3 - region.height()) / 2);
+        auto draw = [&](bool above) {
+            for (int y = region.top(); y <= region.bottom(); ++y)
+                for (int x = region.left(); x <= region.right(); ++x) {
+                    int id = y * Columns + x;
+                    if (project.aboveCharacters.contains(id) == above)
+                        tiles.drawTile(painter, offset + QPoint(x, y) - region.topLeft(), id, Tile);
+                }
+        };
+        draw(false);
+        const auto at = offset + selection.topLeft() - region.topLeft();
+        painter.drawImage(at * Tile - QPoint(10, 0), sprite(project.graphic, 2));
+        draw(true);
+        return image;
+    }
 };
+
+QWidget *tilesetPage(Project &p, const Tiles &tiles, QRect initial) {
+    auto *page = new QWidget;
+    auto *side = new QHBoxLayout(page);
+    auto *view = new QScrollArea;
+    auto *grid = new TileRulesGrid(p, tiles, initial);
+    view->setWidget(grid);
+    view->setFixedWidth(Columns * Tile + view->verticalScrollBar()->sizeHint().width() +
+                        2 * view->frameWidth());
+    side->addWidget(view);
+    auto *panel = new QVBoxLayout;
+    panel->setContentsMargins(10, 4, 6, 4);
+    panel->setSpacing(10);
+    side->addLayout(panel, 1);
+    auto *heading = new QLabel;
+    auto font = heading->font();
+    font.setBold(true);
+    font.setPointSize(font.pointSize() + 2);
+    heading->setFont(font);
+    panel->addWidget(heading);
+    auto note = [panel](QString text) {
+        auto *label = new QLabel(text);
+        label->setWordWrap(true);
+        panel->addWidget(label);
+    };
+    note("Click a tile or drag across a group. Changes apply to every use of these tiles on all maps.");
+    auto *group = new QGroupBox("Tile settings");
+    auto *form = new QFormLayout(group);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    auto *passage = new QComboBox;
+    passage->setObjectName("tilePassage");
+    passage->addItems({"○  Walkable", "×  Blocked", "–  Use layer below"});
+    auto *order = new QComboBox;
+    order->setObjectName("tileOrder");
+    order->addItems({"Below characters", "↑  Above characters"});
+    for (auto *combo : {passage, order})
+        combo->setPlaceholderText("Mixed");
+    form->addRow("Passage", passage);
+    form->addRow("Draw order", order);
+    panel->addWidget(group);
+    auto *presets = new QHBoxLayout;
+    auto *behind = new QPushButton("Walk behind");
+    behind->setObjectName("walkBehind");
+    auto *base = new QPushButton("Solid base");
+    base->setObjectName("solidBase");
+    presets->addWidget(behind);
+    presets->addWidget(base);
+    panel->addLayout(presets);
+    note("<b>Walk behind</b> draws the tile above characters. The ground underneath decides whether they can "
+         "pass.");
+    note("<b>Solid base</b> blocks movement at the trunk or the foot of a wall.");
+    panel->addStretch();
+    auto *preview = new QLabel;
+    preview->setAlignment(Qt::AlignCenter);
+    panel->addWidget(preview);
+    note("The blue arrow marks tiles drawn above characters.");
+
+    grid->changed = [=, &p] {
+        const auto ids = grid->selectedTiles();
+        preview->setPixmap(grid->preview());
+        group->setEnabled(!ids.isEmpty());
+        behind->setEnabled(!ids.isEmpty());
+        base->setEnabled(!ids.isEmpty());
+        heading->setText(ids.isEmpty()     ? "Transparent tile"
+                         : ids.size() == 1 ? QString("Tile %1").arg(ids.first())
+                                           : QString("%1 tiles selected").arg(ids.size()));
+        int rule = ids.isEmpty() ? -1 : p.passage[ids.first()];
+        int above = ids.isEmpty() ? -1 : int(p.aboveCharacters.contains(ids.first()));
+        for (int id : ids) {
+            if (rule != p.passage[id])
+                rule = -1;
+            if (above != int(p.aboveCharacters.contains(id)))
+                above = -1;
+        }
+        const QSignalBlocker blockPassage(passage), blockOrder(order);
+        passage->setCurrentIndex(rule);
+        order->setCurrentIndex(above);
+    };
+    auto apply = [grid, &p](int rule, int above) {
+        for (int id : grid->selectedTiles()) {
+            if (rule >= 0)
+                p.passage[id] = rule;
+            if (above == 1)
+                p.aboveCharacters.insert(id);
+            else if (above == 0)
+                p.aboveCharacters.remove(id);
+        }
+        grid->changed();
+        grid->update();
+    };
+    QObject::connect(passage, &QComboBox::currentIndexChanged, page, [apply](int i) { apply(i, -1); });
+    QObject::connect(order, &QComboBox::currentIndexChanged, page, [apply](int i) { apply(-1, i); });
+    QObject::connect(behind, &QPushButton::clicked, page, [apply] { apply(Inherit, 1); });
+    QObject::connect(base, &QPushButton::clicked, page, [apply] { apply(Block, 0); });
+    grid->changed();
+    QTimer::singleShot(0, view, [view, initial] {
+        view->ensureVisible(initial.center().x() * Tile, initial.center().y() * Tile, Tile, Tile);
+    });
+    return page;
+}
 } // namespace
-bool databaseDialog(QWidget *parent, Project &p, const Tiles &tiles) {
+bool databaseDialog(QWidget *parent, Project &p, const Tiles &tiles, QRect tilesetSelection) {
     QDialog dlg(parent);
     dlg.setWindowTitle("Database");
     dlg.resize(710, 540);
@@ -348,15 +531,12 @@ bool databaseDialog(QWidget *parent, Project &p, const Tiles &tiles) {
     auto *enemies = records("Enemies", {"Name", "Max HP", "Attack", "Gold"});
     for (auto &e : p.enemies)
         addRow(enemies, e.name, {e.hp, e.attack, e.reward});
-    auto *page = new QWidget;
-    auto *side = new QHBoxLayout(page);
-    auto *view = new QScrollArea;
-    view->setWidget(new PassageView(p, tiles));
-    view->setFixedWidth(290);
-    side->addWidget(view);
-    side->addWidget(new QLabel("Passage\n\nClick a tile to change its behavior.\n\n○   Walkable\n×   "
-                               "Blocked\n–   Use the layer below"));
-    tabs->addTab(page, "Tilesets");
+    const int tilesTab = tabs->addTab(
+        tilesetPage(p, tiles,
+                    tilesetSelection.isEmpty() ? QRect(0, TreeTop / Columns, 2, 2) : tilesetSelection),
+        "Tilesets");
+    if (!tilesetSelection.isEmpty())
+        tabs->setCurrentIndex(tilesTab);
     buttons(dlg, layout);
     while (dlg.exec() == QDialog::Accepted) {
         bool valid = !hero->text().trimmed().isEmpty();

@@ -12,8 +12,33 @@ The map workflow follows the [RPG Maker XP mapping manual](https://www.rpg-maker
 - Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). The Select tool copies, cuts and clears all three tile layers together. After pasting, click to place or press Escape to cancel. Events are edited separately.
 - Press 1, 2 or 4 for full, half or quarter scale. G toggles the grid, D dims other layers and H hides layers above the current one.
 - **Tools → Material Manager** imports and exports PNG sheets. An imported sheet must be 256 pixels wide with complete rows of 32-pixel tiles. All maps share the palette. Imports are embedded in the project.
-- **Tools → Database → Tilesets** sets passage. Click a tile to cycle through open, blocked or inherited from below. The topmost tile with an explicit setting takes priority.
+- **F9 → Tilesets** controls passage and draw order for built-in and imported tiles. Right-click a tile or selection in the palette to open its settings directly. Click or drag across tiles to select them. Changes affect every use of the selected tiles throughout the project.
+- For a tree, select the four canopy tiles and choose **Walk behind**. They draw above the player and map events. Movement follows the ground underneath, so water and fences still block the path. Select the two trunk tiles and choose **Solid base**. The built-in trees already use these settings.
+- To adjust either rule independently, use **Passage** and **Draw order**. The highest layer with an explicit passage setting controls movement. The blue arrow marks tiles drawn above characters. The preview shows the drawing order. Press **OK** and then **F12** to try walking through the map.
 - **File → Export Map as PNG** renders the three tile layers at full size without the grid, events or start marker.
+
+## Add fog, particles and transitions
+
+Double-click a map in the tree or press **Space** to open **Map Properties**. Each map has its own settings. The animated preview does not run project scripts. Press **OK** and then **F12** to try them in the game.
+
+- **Fog** starts at zero opacity. Raise it to see moving mist. Adjust the zoom and X/Y drift in pixels per second. **Load PNG…** embeds a repeating texture up to 2048 × 2048 pixels. Use a seamless image with transparency. **Use mist** restores the built-in texture.
+- **Particles** offers rain, snow, fireflies, embers and leaves. Adjust the count, horizontal wind and speed. Fog and particles draw over map characters and tree canopies, under windows and dialogue.
+- **Map entry transition** belongs to the destination. Choose Instant, Fade to black, Fade to white, Crossfade, Wipe or Iris. Set the duration from 100 to 5000 ms and click **Preview**. The player pauses game logic during the transition. Moving within the same map does not trigger it.
+
+New projects also support these PHP calls in a **Script** event. Fog and particle changes last for the current session and stay with that map on return visits.
+
+```php
+Main::$map->setFog(45, 12, -3, 120);
+Main::$map->setParticles('fireflies', 80, 5, 100);
+```
+
+Use `setFog(0)` and `setParticles('none')` to clear the effects. The optional fourth and fifth arguments to `transfer` override the transition for one trip. Valid names are `instant`, `fade`, `white`, `crossfade`, `wipe` and `iris`.
+
+```php
+Main::$player->transfer(2, 9, 11, 'iris', 800);
+```
+
+Existing projects open with effects off and instant transitions. They can use the editor settings without replacing their scripts. To use the new PHP calls in an older project, merge the changes to **Game_Map**, **Game_Player** and **Graphics** in F11. Export again to include the updated player.
 
 ## Build an encounter
 

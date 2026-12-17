@@ -26,6 +26,12 @@ Palette::Palette(Editor &host) : editor(host) {
     setObjectName("palette");
     setFixedSize(host.tiles.image().size());
     setMouseTracking(true);
+    setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(this, &QWidget::customContextMenuRequested, this, [this](QPoint point) {
+        QPoint cell(point.x() / Tile, point.y() / Tile);
+        if (rect().contains(point) && !cell.isNull())
+            editor.openDatabase(selection.contains(cell) ? selection : QRect(cell, QSize(1, 1)));
+    });
 }
 void Palette::paintEvent(QPaintEvent *e) {
     QPainter p(this);
@@ -85,7 +91,7 @@ void Palette::mouseMoveEvent(QMouseEvent *e) {
         }
         editor.hint->setText(
             id == 0 ? "Transparent tile"
-                    : QString("%1   •   Tile %2   •   Drag to select multiple tiles").arg(name).arg(id));
+                    : QString("%1   •   Tile %2   •   Right-click for tile settings").arg(name).arg(id));
     }
 }
 Canvas::Canvas(Editor &host) : editor(host) {
