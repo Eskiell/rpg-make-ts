@@ -142,16 +142,24 @@ QIcon icon(QString name) {
               {10, 13},
               {10, 17}},
              0x377ebd);
+    } else if (name == "events") {
+        p.drawImage(QRect(1, 1, 22, 22), sprite(1));
     } else if (name.startsWith("layer")) {
-        int n = name.right(1).toInt();
-        if (n == 3) {
-            p.drawImage(QRect(1, 1, 22, 22), sprite(1));
-        } else
-            for (int j = 0; j < 3; ++j) {
-                int y = 15 - j * 4;
-                pen(0x525971);
-                poly({{1, y}, {12, y - 5}, {23, y}, {12, y + 6}}, j == n ? 0x2587d3 : 0xc5c7ce);
-            }
+        const int index = name.mid(5).toInt();
+        for (int j = 0; j < TileLayerCount; ++j) {
+            const int y = 18 - j * 3;
+            pen(j == index ? 0x174b8a : 0x69748b);
+            poly({{1, y}, {9, y - 4}, {17, y}, {9, y + 4}}, j == index ? 0x1676d4 : 0xd5dae2);
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#235c9e"));
+        p.drawRoundedRect(12, 9, 12, 14, 3, 3);
+        QFont font = p.font();
+        font.setBold(true);
+        font.setPixelSize(12);
+        p.setFont(font);
+        p.setPen(Qt::white);
+        p.drawText(QRect(12, 9, 12, 14), Qt::AlignCenter, QString::number(index + 1));
     } else if (name == "Pencil") {
         pen(0x865127);
         poly({{2, 22}, {4, 15}, {16, 3}, {21, 8}, {9, 20}}, 0xffa523);

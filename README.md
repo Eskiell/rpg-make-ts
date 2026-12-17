@@ -7,15 +7,23 @@ The map workflow follows the [RPG Maker XP mapping manual](https://www.rpg-maker
 ## Edit a map
 
 - Right-click the project or a map in the tree to create a child map. Double-click a map to change its name, parent or dimensions. Cropping can remove tiles and events. Move any player start or transfer destinations outside the new bounds first.
-- Select **Layer 1**, **Layer 2** or **Layer 3** with F5 through F7. Try ground on the first layer, fences on the second and buildings on the third.
+- Select a layer in the strip above the map or the **Mode** menu. The active tab turns blue. Use F5, F6 and F7 for layers 1–3, Shift+F5 for layer 4 and Shift+F6 for layer 5. F8 selects **Events** and shows visible layers at full brightness.
+- Each tile tab shows the number of tiles on that layer. Hover over the map to see the tile ID at the cursor alongside the count. The **Events** tab keeps its thumbnail and shows the event name at that position.
+- Click the eye on a tab to hide or show that layer without changing the selection. A crossed-out eye means the layer is hidden. Click it again to edit that layer. The editor remembers visibility separately for each map until you close the project. Choose **View → Show All Layers** to restore the current map.
+- Double-click a layer tab or press F2 to name the active layer on this map. Leave the name blank to restore the numbered label. Layer names support undo and redo.
+- **Dim others** (D) highlights the active layer by default. **Hide above** (H) temporarily hides higher layers and events. Press H again to restore their individual visibility settings. These controls only affect the editor. Playtesting and exports use the full map.
 - Click a tile or drag across the palette to select a stamp. Double-click a built-in tree, house, well or lamp to pick all its tiles together. Right-drag on the canvas to sample the active layer. The top-left tile is transparent.
-- Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). The Select tool copies, cuts and clears all three tile layers together. After pasting, click to place or press Escape to cancel. Events are edited separately.
-- Press 1, 2 or 4 for full, half or quarter scale. G toggles the grid, D dims other layers and H hides layers above the current one.
+- Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). The Select tool copies, cuts and clears visible tile layers together. Pasting skips hidden layers. Click to place or press Escape to cancel. Events are edited separately.
+- Press 1, 2 or 4 for full, half or quarter scale. G toggles the grid.
 - **Tools → Material Manager** imports and exports PNG sheets. An imported sheet must be 256 pixels wide with complete rows of 32-pixel tiles. All maps share the palette. Imports are embedded in the project.
 - **F9 → Tilesets** controls passage and draw order for built-in and imported tiles. Right-click a tile or selection in the palette to open its settings directly. Click or drag across tiles to select them. Changes affect every use of the selected tiles throughout the project.
 - For a tree, select the four canopy tiles and choose **Walk behind**. They draw above the player and map events. Movement follows the ground underneath, so water and fences still block the path. Select the two trunk tiles and choose **Solid base**. The built-in trees already use these settings.
 - To adjust either rule independently, use **Passage** and **Draw order**. The highest layer with an explicit passage setting controls movement. The blue arrow marks tiles drawn above characters. The preview shows the drawing order. Press **OK** and then **F12** to try walking through the map.
-- **File → Export Map as PNG** renders the three tile layers at full size without the grid, events or start marker.
+- **File → Export Map as PNG** renders all five tile layers at full size without the grid, events or start marker.
+
+Three-layer TypeScript projects open with two empty upper layers. The loader updates the original passage loop in **Game_Map**. If you wrote a custom collision rule, check that it visits layer indices 4 through 0 in descending order. Saving or exporting writes five layers, which requires version 0.10.0 or later to reopen. Use **Save Project As** to keep a copy for the earlier editor.
+
+Projects without layer names open with numbered tabs. Use version 0.11.0 or later to preserve custom names when saving.
 
 ## Add fog, particles and transitions
 

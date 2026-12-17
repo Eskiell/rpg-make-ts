@@ -7,9 +7,11 @@
 #include <QTreeWidget>
 #include <QUndoStack>
 
+class QGridLayout;
 namespace rpg {
 class Canvas;
 class Palette;
+class LayerButton;
 class Editor : public QMainWindow {
   public:
     Editor();
@@ -18,6 +20,7 @@ class Editor : public QMainWindow {
     const Project &document() const { return project; }
     const Map &map() const { return project.maps.constFind(active).value(); }
     int currentLayer() const { return mode; }
+    bool editingEvents() const { return mode == TileLayerCount; }
     int currentMap() const { return active; }
 
   private:
@@ -37,7 +40,16 @@ class Editor : public QMainWindow {
     QLabel *mapInfo, *location, *hint, *modeInfo;
     QAction *grid, *dim, *hideHigher, *erase, *copy, *paste, *cut;
     QList<QAction *> modes, tools;
+    QList<LayerButton *> layerButtons;
+    QMap<int, LayerMask> hiddenByMap;
+    std::array<int, TileLayerCount> tileCounts{};
+    LayerMask hiddenLayers() const;
+    void setLayerVisible(int index, bool visible);
+    void updateTileCounts();
     void createActions();
+    void createLayerBar(QGridLayout *layout);
+    void updateLayerBar();
+    void renameLayer(int index);
     void closeEvent(QCloseEvent *event) override;
     void switchMap(int id);
     void treeMenu(QPoint point);
@@ -86,7 +98,7 @@ class Canvas : public QWidget {
   private:
     Editor &editor;
     std::optional<Map> preview;
-    std::optional<std::array<Stamp, 3>> clipboard;
+    QMap<int, Stamp> clipboard;
     std::optional<Event> copiedEvent;
     bool dragging = false, placing = false, sampling = false;
     QPoint origin, previous;

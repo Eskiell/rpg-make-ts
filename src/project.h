@@ -8,6 +8,7 @@
 
 namespace rpg {
 constexpr int Tile = 32, Columns = 8, BuiltinRows = 18, Builtins = Columns * BuiltinRows;
+constexpr int TileLayerCount = 5;
 constexpr int TreeTop = 32, TreeBase = TreeTop + 2 * Columns;
 constexpr int MaxExtent = 300, MaxMaps = 200, MaxRows = 512;
 inline QRect cellRange(QPoint a, QPoint b) {
@@ -55,7 +56,8 @@ struct Map {
     QString name;
     int parent = 0;
     QSize size;
-    std::array<Plane, 3> layers;
+    std::array<Plane, TileLayerCount> layers;
+    std::array<QString, TileLayerCount> layerNames;
     QMap<int, Event> events;
     MapEffects effects;
     explicit Map(QString title = "Map", QSize dimensions = {20, 15}, int ground = 1);

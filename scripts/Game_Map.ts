@@ -57,7 +57,7 @@ class Game_Map {
 
     passable(x: number, y: number): boolean {
         // Passage 2 defers to the layer below.
-        for (const layer of [2, 1, 0]) {
+        for (let layer = this.layers.length - 1; layer >= 0; layer--) {
             const tile = this.tileId(x, y, layer);
             if (tile && RPG_Data.passages[tile] !== 2) return RPG_Data.passages[tile] === 0;
         }
