@@ -14,12 +14,13 @@ void outline(QPainter &p, QRect r) {
     p.setPen(QPen(Qt::white, 1));
     p.drawRect(r.adjusted(1, 1, -2, -2));
 }
-void checks(QPainter &p, QRect area) {
-    p.fillRect(area, QColor(235, 235, 235));
+void checks(QPainter &p, QRect area, bool dim = false) {
+    p.fillRect(area, dim ? QColor(33, 44, 63) : QColor(235, 235, 235));
+    const QColor alternate = dim ? QColor(40, 52, 70) : QColor(214, 214, 214);
     for (int y = area.top() / 8; y <= area.bottom() / 8; ++y)
         for (int x = area.left() / 8; x <= area.right() / 8; ++x)
             if ((x + y) % 2)
-                p.fillRect(x * 8, y * 8, 8, 8, QColor(214, 214, 214));
+                p.fillRect(x * 8, y * 8, 8, 8, alternate);
 }
 } // namespace
 Palette::Palette(Editor &host) : editor(host) {
@@ -132,19 +133,25 @@ void Canvas::paintEvent(QPaintEvent *event) {
     int s = ed.scale;
     const auto &map = preview ? *preview : ed.map();
     QRect area(cell(event->rect().topLeft()), cell(event->rect().bottomRight()));
-    checks(p, event->rect());
-    ed.tiles.draw(p, map, area, s, (ed.dim->isChecked() || ed.hideHigher->isChecked()) ? ed.mode : -1,
-                  ed.hideHigher->isChecked());
-    if (ed.grid->isChecked() || ed.mode == 3) {
-        p.setPen(QColor(25, 28, 40, ed.mode == 3 ? 110 : 52));
+    const bool dim = !ed.editingEvents() && ed.dim->isChecked();
+    const bool hide = !ed.editingEvents() && ed.hideHigher->isChecked();
+    checks(p, event->rect(), dim);
+    ed.tiles.draw(p, map, area, s, Tiles::Pass::All, dim ? ed.mode : -1, hide ? ed.mode + 1 : TileLayerCount);
+    if (ed.grid->isChecked() || ed.editingEvents()) {
+        p.setPen(QColor(25, 28, 40, ed.editingEvents() ? 110 : 52));
         for (int x = area.left(); x <= area.right(); ++x)
             p.drawLine(x * s, 0, x * s, height());
         for (int y = area.top(); y <= area.bottom(); ++y)
             p.drawLine(0, y * s, width(), y * s);
     }
-    if (!ed.hideHigher->isChecked() || ed.mode == 3)
-        ed.tiles.events(p, map, s, ed.mode == 3,
+    if (!hide) {
+        p.save();
+        if (dim)
+            p.setOpacity(0.46);
+        ed.tiles.events(p, map, s, ed.editingEvents(),
                         ed.project.startMap == ed.active ? ed.project.start : QPoint(-1, -1));
+        p.restore();
+    }
     if (!selection.isEmpty()) {
         QRect rect(selection.topLeft() * s, selection.size() * s);
         p.fillRect(rect, QColor(47, 120, 218, 60));
@@ -164,13 +171,13 @@ void Canvas::paintEvent(QPaintEvent *event) {
     if (placing && clipboard)
         for (auto &stamp : *clipboard)
             ghost(stamp);
-    else if (ed.mode != 3 && ed.tool == Tool::Pencil)
+    else if (!ed.editingEvents() && ed.tool == Tool::Pencil)
         ghost(ed.brush);
     outline(p, QRect(cursorCell * s, size * s));
 }
 void Canvas::copyArea(bool remove) {
     auto &m = editor.map();
-    if (editor.mode == 3) {
+    if (editor.editingEvents()) {
         if (selection.isEmpty() || !m.events.contains(m.key(selection.topLeft())))
             return;
         copiedEvent = m.events.value(m.key(selection.topLeft()));
@@ -178,7 +185,7 @@ void Canvas::copyArea(bool remove) {
         if (selection.isEmpty())
             return;
         clipboard.emplace();
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < TileLayerCount; ++i)
             (*clipboard)[i] = m.sample(i, selection);
     }
     if (remove)
@@ -188,15 +195,15 @@ void Canvas::eraseArea() {
     if (selection.isEmpty())
         return;
     Map m = editor.map();
-    if (editor.mode == 3)
+    if (editor.editingEvents())
         m.events.remove(m.key(selection.topLeft()));
     else
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < TileLayerCount; ++i)
             m.paint(i, Tool::Rectangle, selection.topLeft(), selection.bottomRight(), {1, {0}});
     editor.commitMap(m, "Delete");
 }
 void Canvas::pasteArea() {
-    if (editor.mode == 3) {
+    if (editor.editingEvents()) {
         if (!copiedEvent || selection.isEmpty())
             return;
         Map m = editor.map();
@@ -218,7 +225,7 @@ void Canvas::pasteArea() {
 }
 void Canvas::contextMenu(QPoint global) {
     QMenu menu;
-    if (editor.mode == 3) {
+    if (editor.editingEvents()) {
         QPoint at = selection.topLeft();
         bool exists = editor.map().events.contains(editor.map().key(at));
         menu.addAction(exists ? "Edit Event…" : "New Event…", [this, at] { editor.editEvent(at); });
@@ -243,14 +250,14 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
     if (placing) {
         if (e->button() == Qt::LeftButton && clipboard) {
             Map m = ed.map();
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < TileLayerCount; ++i)
                 m.paint(i, Tool::Pencil, origin, origin, (*clipboard)[i]);
             ed.commitMap(m, "Paste");
         }
         reset();
         return;
     }
-    if (ed.mode == 3) {
+    if (ed.editingEvents()) {
         selection = QRect(origin, QSize(1, 1));
         update();
         if (e->button() == Qt::RightButton)
@@ -271,7 +278,7 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
 }
 void Canvas::applyDrag(QPoint pos) {
     auto &ed = editor;
-    if (ed.mode == 3)
+    if (ed.editingEvents())
         selection = QRect(pos, QSize(1, 1));
     else if (sampling || ed.tool == Tool::Select)
         selection = cellRange(origin, pos);
@@ -306,7 +313,7 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
     if (cursorCell != previous)
         applyDrag(cursorCell);
     dragging = false;
-    if (ed.mode == 3) {
+    if (ed.editingEvents()) {
         Map m = ed.map();
         if (origin != cursorCell && !m.events.contains(m.key(cursorCell))) {
             m.events.insert(m.key(cursorCell), m.events.take(m.key(origin)));
@@ -327,7 +334,7 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
     update();
 }
 void Canvas::mouseDoubleClickEvent(QMouseEvent *e) {
-    if (editor.mode == 3 && e->button() == Qt::LeftButton) {
+    if (editor.editingEvents() && e->button() == Qt::LeftButton) {
         dragging = false;
         editor.editEvent(cell(e->pos()));
     } else
@@ -336,7 +343,7 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent *e) {
 void Canvas::keyPressEvent(QKeyEvent *e) {
     if (e->key() == Qt::Key_Escape)
         reset();
-    else if (editor.mode == 3 && !selection.isEmpty() &&
+    else if (editor.editingEvents() && !selection.isEmpty() &&
              (e->key() == Qt::Key_Enter || e->key() == Qt::Key_Return))
         editor.editEvent(selection.topLeft());
     else

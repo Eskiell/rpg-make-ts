@@ -32,11 +32,16 @@ void drawing() {
     CHECK(m.tile(2, {1, 1}) == 0 && m.tile(2, {3, 3}) == 6);
     m.paint(2, Tool::Eraser, {3, 3}, {3, 3}, {});
     CHECK(m.tile(2, {3, 3}) == 0);
+    m.paint(3, Tool::Pencil, {1, 1}, {2, 1}, {1, {4}});
+    m.paint(4, Tool::Rectangle, {1, 1}, {2, 1}, {2, {32, 33}});
+    m.layerNames[4] = "Canopy";
     m.events[m.key({2, 2})].name = "Chest";
     m.resize({11, 8});
     CHECK(m.events[m.key({2, 2})].name == "Chest" && m.tile(1, {4, 4}) == 10);
+    CHECK(m.tile(3, {2, 1}) == 4 && m.tile(4, {2, 1}) == 33 && m.tile(4, {10, 7}) == 0);
     m.resize({2, 2});
-    CHECK(m.events.isEmpty());
+    CHECK(m.layerNames[4] == "Canopy");
+    CHECK(m.events.isEmpty() && m.tile(3, {1, 1}) == 4 && m.tile(4, {1, 1}) == 32);
 }
 void storage() {
     QTemporaryDir dir;
@@ -58,7 +63,11 @@ void storage() {
     effects.transition = "iris";
     effects.duration = 800;
     CHECK(!runtimeData(project)["maps"].toArray().at(0).toObject()["effects"].toObject().contains("texture"));
+    CHECK(!runtimeData(project)["maps"].toArray().at(0).toObject().contains("layerNames"));
+    project.maps[1].layerNames[4] = "Canopy & sky";
     project.maps[1].set(0, {1, 2}, Builtins + 1);
+    project.maps[1].set(3, {1, 2}, 4);
+    project.maps[1].set(4, {1, 2}, 35);
     project.title = "The Sky — 星";
     CHECK(saveProject(project, path, error));
     auto loaded = loadProject(path, error);
@@ -91,8 +100,25 @@ void storage() {
     auto legacyMaps = legacy["maps"].toArray();
     auto firstMap = legacyMaps.at(0).toObject();
     firstMap.remove("effects");
+    firstMap.remove("layerNames");
+    auto runs = firstMap["runs"].toArray();
+    CHECK(runs.size() == 5);
+    runs.removeLast();
+    runs.removeLast();
+    firstMap["runs"] = runs;
     legacyMaps[0] = firstMap;
     legacy["maps"] = legacyMaps;
+    auto oldScripts = legacy["scripts"].toArray();
+    const int mapScript = std::find_if(project.scripts.cbegin(), project.scripts.cend(),
+                                       [](const Script &s) { return s.name == "Game_Map"; }) -
+                          project.scripts.cbegin();
+    auto section = oldScripts.at(mapScript).toObject();
+    const QString oldLoop = "for (const layer of [2, 1, 0])";
+    section["source"] = section["source"].toString().replace(
+        "for (let layer = this.layers.length - 1; layer >= 0; layer--)", oldLoop);
+    CHECK(section["source"].toString().contains(oldLoop));
+    oldScripts[mapScript] = section;
+    legacy["scripts"] = oldScripts;
     auto oldPassage = legacy["passage"].toArray();
     for (int id = 32; id < 56; ++id)
         oldPassage[id] = Block;
@@ -105,6 +131,16 @@ void storage() {
     CHECK(upgraded->passage[34] == Open && upgraded->passage[35] == Block);
     CHECK(upgraded->scripts == project.scripts);
     CHECK(upgraded->maps[1].effects == MapEffects{});
+    CHECK(upgraded->maps[1].layerNames[0].isEmpty() && upgraded->maps[1].layerNames[4].isEmpty());
+    CHECK(upgraded->maps[1].tile(0, {1, 2}) == Builtins + 1 && upgraded->maps[1].tile(3, {1, 2}) == 0 &&
+          upgraded->maps[1].tile(4, {1, 2}) == 0);
+    const auto custom = section["source"].toString().replace(oldLoop, "for (const layer of [1, 0])");
+    section["source"] = custom;
+    oldScripts[mapScript] = section;
+    legacy["scripts"] = oldScripts;
+    writeProject(legacy);
+    auto customized = loadProject(path, error);
+    CHECK(customized && customized->scripts.at(mapScript).source == custom);
     auto rejectProject = [&](QJsonObject invalid) {
         writeProject(invalid);
         CHECK(!loadProject(path, error));
@@ -112,6 +148,11 @@ void storage() {
     auto invalidOrder = json;
     invalidOrder["aboveCharacters"] = QJsonArray{int(project.passage.size())};
     rejectProject(invalidOrder);
+    runs.append(runs.at(0));
+    firstMap["runs"] = runs;
+    legacyMaps[0] = firstMap;
+    legacy["maps"] = legacyMaps;
+    rejectProject(legacy);
     for (const auto key : {"texture", "fogX", "count", "particles", "transition", "duration"}) {
         auto broken = json;
         auto maps = json["maps"].toArray();
@@ -169,6 +210,31 @@ struct TestGame {
         return QJsonDocument(tick(key).draws).toJson().contains(text);
     }
 };
+void upperLayers() {
+    Project p;
+    auto &map = p.maps[1];
+    map.set(3, {0, 0}, 4);
+    map.set(4, {0, 0}, 1);
+    map.set(3, {1, 0}, 4);
+    map.set(4, {1, 0}, TreeTop);
+    map.set(4, {2, 0}, TreeBase);
+    TestGame game(p);
+    game.expect("Main.map.passable(0, 0) && !Main.map.passable(1, 0) && !Main.map.passable(2, 0)");
+    const Tiles tiles(p);
+    auto render = [&](int focus, int visible = TileLayerCount) {
+        QImage image(Tile, Tile, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        tiles.draw(painter, map, {0, 0, 1, 1}, Tile, Tiles::Pass::All, focus, visible);
+        painter.end();
+        return image;
+    };
+    const auto ground = render(-1, 1);
+    const auto water = render(-1, 4);
+    CHECK(ground != water && render(4) == ground && render(-1) == ground);
+    CHECK(render(3) != water && render(3) != ground);
+    CHECK(render(3, 4) == water && render(2, 3) != ground);
+}
 void trees() {
     auto p = Project::sample();
     for (int id = 32; id < 56; ++id) {
@@ -227,12 +293,12 @@ void trees() {
     sheet.fill(QColor(200, 0, 0, 128));
     CHECK(p.addSheet("Veil", sheet));
     p.aboveCharacters.insert(Builtins);
-    p.maps[1].set(2, {9, 2}, Builtins);
+    p.maps[1].set(4, {9, 2}, Builtins);
     Frame overlay;
     overlay.draws = {QJsonArray{"map", 1, 7, 8}, QJsonArray{"sprite", 1, 281, 56, 32, 0, 0},
                      QJsonArray{"rect", 281, 56, 8, 8, "#00ff00", 255, 0, ""}};
     const auto covered = render(p, overlay);
-    p.maps[1].set(2, {9, 2}, 0);
+    p.maps[1].set(4, {9, 2}, 0);
     auto plain = render(p, overlay);
     QPainter cover(&plain);
     cover.fillRect(281, 56, 32, 32, QColor(200, 0, 0, 128));
@@ -718,6 +784,33 @@ void gui() {
     auto *palette = ed.findChild<QWidget *>("palette");
     auto *tree = ed.findChild<QTreeWidget *>("mapTree");
     CHECK(canvas && palette && tree);
+    auto *terrain = ed.findChild<QToolButton *>("layerTab1");
+    auto *trees = ed.findChild<QToolButton *>("layerTab3");
+    auto *fourth = ed.findChild<QToolButton *>("layerTab4");
+    auto *fifth = ed.findChild<QToolButton *>("layerTab5");
+    auto *events = ed.findChild<QToolButton *>("eventsTab");
+    CHECK(terrain && trees && fourth && fifth && events);
+    auto *dim = ed.findChild<QCheckBox *>("dimOthers");
+    auto *hide = ed.findChild<QCheckBox *>("hideAbove");
+    CHECK(dim && hide && dim->isChecked() && !hide->isChecked());
+    QTest::keyClick(canvas, Qt::Key_H);
+    CHECK(dim->isChecked() && hide->isChecked());
+    QTest::keyClick(canvas, Qt::Key_D);
+    CHECK(!dim->isChecked() && hide->isChecked());
+    dim->click();
+    hide->click();
+    CHECK(dim->isChecked() && !hide->isChecked());
+    CHECK(terrain->isChecked() && terrain->accessibleName().contains("Terrain"));
+    CHECK(fifth->accessibleName() == "Layer 5" && fifth->accessibleDescription() == "Empty layer");
+    QTest::mouseClick(trees, Qt::LeftButton);
+    CHECK(ed.currentLayer() == 2 && trees->isChecked() && !terrain->isChecked());
+    CHECK(trees->toolTip().contains("Double-click to rename"));
+    QTest::mouseMove(canvas, {9 * Tile + 8, 2 * Tile + 8});
+    CHECK(trees->accessibleDescription() == "Tile 36" && fifth->accessibleDescription() == "Empty");
+    const auto image = terrain->grab().toImage();
+    const auto center = QPoint(22, 22) * image.devicePixelRatio();
+    CHECK(image.pixelColor(center) == villageTiles().pixelColor(Tiles::source(1).topLeft() + QPoint(16, 16)));
+    capture(&ed, "layer-focus");
     auto trigger = [&](QString text) {
         for (auto *a : ed.findChildren<QAction *>()) {
             if (a->text() == text || a->text().startsWith(text + " ")) {
@@ -740,22 +833,60 @@ void gui() {
     QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(11 * 32 + 8, 4 * 32 + 8));
     CHECK(ed.map().tile(1, {11, 4}) == 56 && ed.map().tile(1, {15, 8}) == 92);
     trigger("Undo");
+    QTest::keyClick(canvas, Qt::Key_F5, Qt::ShiftModifier);
+    CHECK(ed.currentLayer() == 3 && !ed.editingEvents() && fourth->isChecked());
+    auto enterName = [&](QString name) {
+        QTimer::singleShot(50, &ed, [name] {
+            if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                dialog->setTextValue(name);
+                dialog->accept();
+            }
+        });
+    };
+    enterName("  Canopy  ");
+    QTest::keyClick(canvas, Qt::Key_F2);
+    CHECK(ed.map().layerNames[3] == "Canopy" && fourth->accessibleName() == "4 · Canopy");
+    enterName("");
+    QTest::mouseDClick(fourth, Qt::LeftButton);
+    CHECK(fourth->accessibleName() == "Layer 4");
+    ed.activateWindow();
+    CHECK(QTest::qWaitForWindowActive(&ed));
+    trigger("Undo");
+    CHECK(fourth->accessibleName() == "4 · Canopy");
+    QTest::mouseClick(palette, Qt::LeftButton, {}, QPoint(4 * Tile + 8, 8));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(12 * Tile + 8, 6 * Tile + 8));
+    QTest::keyClick(canvas, Qt::Key_F6, Qt::ShiftModifier);
+    CHECK(ed.currentLayer() == 4 && !ed.editingEvents());
+    QTest::mouseClick(palette, Qt::LeftButton, {}, QPoint(8, 4 * Tile + 8));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(12 * Tile + 8, 6 * Tile + 8));
+    CHECK(ed.map().tile(3, {12, 6}) == 4 && ed.map().tile(4, {12, 6}) == TreeTop);
+    CHECK(fifth->isChecked() && fourth->accessibleDescription() == "Tile 4" &&
+          fifth->accessibleDescription() == "Tile 32");
+    capture(&ed, "five-layers");
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(canvas, &leave);
+    CHECK(fifth->accessibleDescription() == "1 tile");
     trigger("Select");
     QTest::mousePress(canvas, Qt::LeftButton, {}, QPoint(12 * 32 + 8, 6 * 32 + 8));
     QTest::mouseRelease(canvas, Qt::LeftButton, {}, QPoint(13 * 32 + 8, 7 * 32 + 8));
-    trigger("Copy");
+    trigger("Cut");
+    CHECK(ed.map().tile(3, {12, 6}) == 0 && ed.map().tile(4, {12, 6}) == 0);
+    trigger("Undo");
     trigger("Paste");
     QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(12 * 32 + 8, 9 * 32 + 8));
     CHECK(ed.map().tile(1, {12, 9}) == 11 && ed.map().tile(0, {12, 9}) == 3);
+    CHECK(ed.map().tile(3, {12, 9}) == 4 && ed.map().tile(4, {12, 9}) == TreeTop);
     trigger("1/2");
     CHECK(canvas->width() == ed.map().size.width() * 16);
     trigger("1/1");
     auto *town = tree->topLevelItem(0)->child(0);
     tree->setCurrentItem(town->child(0));
-    CHECK(ed.currentMap() == 2);
+    CHECK(ed.currentMap() == 2 && fourth->accessibleName() == "Layer 4");
     tree->setCurrentItem(town);
-    trigger("Events");
-    CHECK(ed.currentLayer() == 3);
+    CHECK(fourth->accessibleName() == "4 · Canopy");
+    QTest::keyClick(canvas, Qt::Key_F8);
+    CHECK(ed.editingEvents() && events->isChecked() && !fifth->isChecked());
+    CHECK(!dim->isEnabled() && !hide->isEnabled());
     capture(&ed, "events");
     bool dialogSeen = false;
     auto dialog = [&](QString expected, const char *file, bool accept = false) {
@@ -1039,6 +1170,7 @@ int main(int argc, char **argv) {
     try {
         drawing();
         storage();
+        upperLayers();
         trees();
         atmosphere();
         gameplay();

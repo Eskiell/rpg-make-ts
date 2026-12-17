@@ -19,6 +19,7 @@ QImage readFogTexture(QIODevice &input) {
 namespace {
 constexpr auto ProjectFormat = "RPG Make TS 1";
 constexpr auto ScriptLanguage = "typescript";
+constexpr int LegacyLayerCount = 3;
 constexpr int FileLimit = 96 * 1024 * 1024;
 constexpr int FogPixelLimit = 32 * 1024 * 1024;
 QJsonObject encode(const Project &p, bool dataOnly = false) {
@@ -88,14 +89,21 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
                                       {"condition", e.condition},
                                       {"commands", commands}});
         }
-        maps.append(QJsonObject{{"id", it.key()},
-                                {"name", m.name},
-                                {"parent", m.parent},
-                                {"width", m.size.width()},
-                                {"height", m.size.height()},
-                                {"effects", effects},
-                                {"runs", layers},
-                                {"events", events}});
+        QJsonObject map{{"id", it.key()},
+                        {"name", m.name},
+                        {"parent", m.parent},
+                        {"width", m.size.width()},
+                        {"height", m.size.height()},
+                        {"effects", effects},
+                        {"runs", layers},
+                        {"events", events}};
+        if (!dataOnly) {
+            QJsonArray names;
+            for (const auto &name : m.layerNames)
+                names.append(name);
+            map.insert("layerNames", names);
+        }
+        maps.append(map);
     }
     return {{"format", ProjectFormat},
             {"language", ScriptLanguage},
@@ -136,6 +144,20 @@ QJsonArray list(QJsonValue v) {
     check(v.isArray());
     return v.toArray();
 }
+
+// Saved projects include their own scripts. Only update the original passage loop.
+void upgradePassageLoop(QList<Script> &scripts) {
+    const QString original = "    passable(x: number, y: number): boolean {\n"
+                             "        // Passage 2 defers to the layer below.\n"
+                             "        for (const layer of [2, 1, 0]) {\n"
+                             "            const tile = this.tileId(x, y, layer);";
+    auto updated = original;
+    updated.replace("const layer of [2, 1, 0]", "let layer = this.layers.length - 1; layer >= 0; layer--");
+    for (auto &script : scripts)
+        if (script.name == "Game_Map")
+            script.source.replace(original, updated);
+}
+
 Project decode(const QJsonObject &o) {
     check(o["format"] == ProjectFormat && o["language"] == ScriptLanguage);
     Project p;
@@ -196,12 +218,21 @@ Project decode(const QJsonObject &o) {
     auto maps = list(o["maps"]);
     check(!maps.empty() && maps.size() <= MaxMaps);
     int fogPixels = 0;
+    bool hasLegacyLayers = false;
     for (auto v : maps) {
         auto a = v.toObject();
         int id = number(a["id"], 1, 999999);
         check(!p.maps.contains(id));
         Map m(name(a["name"]), {number(a["width"], 1, MaxExtent), number(a["height"], 1, MaxExtent)});
         m.parent = number(a["parent"], 0, 999999);
+        if (a.contains("layerNames")) {
+            const auto names = list(a["layerNames"]);
+            check(names.size() == TileLayerCount);
+            for (int i = 0; i < TileLayerCount; ++i) {
+                check(names[i].isString() && names[i].toString().size() <= 64);
+                m.layerNames[i] = names[i].toString();
+            }
+        }
         if (a.contains("effects")) {
             auto effects = a["effects"].toObject();
             auto &fx = m.effects;
@@ -227,9 +258,11 @@ Project decode(const QJsonObject &o) {
             }
         }
         auto layers = list(a["runs"]);
-        check(layers.size() == 3);
+        check(layers.size() == LegacyLayerCount || layers.size() == TileLayerCount);
+        hasLegacyLayers |= layers.size() == LegacyLayerCount;
         int cells = m.size.width() * m.size.height();
-        for (int l = 0; l < 3; ++l) {
+        // The constructor leaves missing upper layers transparent.
+        for (int l = 0; l < layers.size(); ++l) {
             auto runs = list(layers.at(l));
             int index = 0;
             for (int i = 0; i < runs.size(); i += 2) {
@@ -272,6 +305,8 @@ Project decode(const QJsonObject &o) {
         }
         p.maps.insert(id, m);
     }
+    if (hasLegacyLayers)
+        upgradePassageLoop(p.scripts);
     auto start = list(o["start"]);
     p.startMap = number(start.at(0), 1, 999999);
     p.start = {number(start.at(1), 0, MaxExtent - 1), number(start.at(2), 0, MaxExtent - 1)};

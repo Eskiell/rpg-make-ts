@@ -3,7 +3,7 @@
 
 namespace rpg {
 Map::Map(QString title, QSize dimensions, int ground) : name(title), size(dimensions) {
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < TileLayerCount; ++i)
         layers[i].fill(i == 0 ? ground : 0, size.width() * size.height());
 }
 void Map::set(int layer, QPoint p, int id) {
@@ -14,7 +14,8 @@ void Map::resize(QSize dimensions) {
     Map result(name, dimensions);
     result.parent = parent;
     result.effects = effects;
-    for (int l = 0; l < 3; ++l)
+    result.layerNames = layerNames;
+    for (int l = 0; l < TileLayerCount; ++l)
         for (int y = 0; y < qMin(size.height(), dimensions.height()); ++y)
             std::copy_n(layers[l].cbegin() + y * size.width(), qMin(size.width(), dimensions.width()),
                         result.layers[l].begin() + y * dimensions.width());
@@ -116,6 +117,9 @@ Project Project::sample() {
     p.start = {12, 12};
     Map village("Willowbrook", {36, 26}), inn("The Lantern Inn", {20, 15}, 85),
         grove("Pinewood Trail", {26, 19}, 2);
+    village.layerNames = {"Terrain", "Details", "Trees & buildings"};
+    inn.layerNames = {"Floor", "Furniture"};
+    grove.layerNames = {"Terrain", "Plants", "Trees"};
     inn.parent = 1;
     auto patch = [](Map &m, int l, int x, int y, int w, int h, int id) {
         m.paint(l, Tool::Rectangle, {x, y}, {x + w - 1, y + h - 1}, {1, {quint16(id)}});

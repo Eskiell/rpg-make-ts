@@ -26,11 +26,11 @@ class MapPreview final : public QWidget {
         QPainter painter(&result);
         painter.translate(-offset);
         const QRect area(offset.x() / Tile, offset.y() / Tile, 22, 17);
-        tiles.draw(painter, map, area, Tile, -1, false, Tiles::Pass::Below);
+        tiles.draw(painter, map, area, Tile, Tiles::Pass::Below);
         tiles.events(painter, map, Tile, false, {-1, -1});
         if (map.bounds().contains(start))
             painter.drawImage(start * Tile, sprite(graphic));
-        tiles.draw(painter, map, area, Tile, -1, false, Tiles::Pass::Above);
+        tiles.draw(painter, map, area, Tile, Tiles::Pass::Above);
         painter.end();
         return result;
     }

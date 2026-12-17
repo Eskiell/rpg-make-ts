@@ -6,6 +6,7 @@
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMenuBar>
@@ -66,17 +67,19 @@ Editor::Editor() {
     side->addWidget(tree);
     side->setSizes({580, 200});
     auto *middle = new QWidget;
-    auto *layout = new QHBoxLayout(middle);
+    auto *layout = new QGridLayout(middle);
     layout->setContentsMargins(3, 2, 3, 0);
     layout->setSpacing(4);
-    layout->addWidget(side);
+    layout->addWidget(side, 1, 0);
     side->setFixedWidth(paletteScroll->width());
     scroll = new QScrollArea;
     scroll->setObjectName("workspace");
     scroll->setWidget(canvas = new Canvas(*this));
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-    layout->addWidget(scroll, 1);
+    layout->addWidget(scroll, 1, 1);
+    layout->setColumnStretch(1, 1);
+    layout->setRowStretch(1, 1);
     setCentralWidget(middle);
     statusBar()->addWidget(hint = new QLabel, 1);
     statusBar()->addPermanentWidget(mapInfo = new QLabel);
@@ -88,6 +91,7 @@ Editor::Editor() {
     modeInfo->setMinimumWidth(118);
     location->setFixedWidth(90);
     createActions();
+    createLayerBar(layout);
     connect(&history, &QUndoStack::cleanChanged, this, [this](bool clean) { setWindowModified(!clean); });
     refresh(true);
 }
@@ -96,7 +100,8 @@ void Editor::createActions() {
     auto *bar = addToolBar("Main");
     bar->setMovable(false);
     bar->setIconSize({24, 24});
-    auto action = [&](QMenu *menu, QString label, QString art, QKeySequence key, auto handler) {
+    auto action = [&](QMenu *menu, QString label, QString art, QKeySequence key, auto handler,
+                      bool onToolbar = true) {
         auto *a = menu->addAction(art.isEmpty() ? QIcon() : icon(art), label);
         a->setMenuRole(QAction::NoRole);
         if (!key.isEmpty())
@@ -105,7 +110,7 @@ void Editor::createActions() {
                       (key.isEmpty() ? QString() : " (" + key.toString(QKeySequence::NativeText) + ")"));
         a->setStatusTip(a->toolTip());
         connect(a, &QAction::triggered, this, handler);
-        if (!art.isEmpty())
+        if (onToolbar && !art.isEmpty())
             bar->addAction(a);
         return a;
     };
@@ -177,18 +182,25 @@ void Editor::createActions() {
     for (auto a : {grid, dim, hideHigher})
         a->setCheckable(true);
     grid->setChecked(true);
+    dim->setChecked(true);
     auto *modeMenu = menuBar()->addMenu("&Mode");
-    bar->addSeparator();
     auto *layers = new QActionGroup(this);
-    for (int i = 0; i < 4; ++i) {
-        QString label = i == 3 ? "Events" : QString("Layer %1").arg(i + 1);
-        auto *a = action(modeMenu, label, "layer" + QString::number(i), QKeySequence(Qt::Key_F5 + i),
-                         [this, i] { chooseMode(i); });
+    auto addMode = [&](QString label, QString art, QKeySequence key) {
+        const int index = modes.size();
+        auto *a = action(modeMenu, label, art, key, [this, index] { chooseMode(index); }, false);
         a->setCheckable(true);
         layers->addAction(a);
         modes.append(a);
-    }
+    };
+    const std::array<QKeySequence, TileLayerCount> layerKeys{Qt::Key_F5, Qt::Key_F6, Qt::Key_F7,
+                                                             Qt::SHIFT | Qt::Key_F5, Qt::SHIFT | Qt::Key_F6};
+    for (int i = 0; i < TileLayerCount; ++i)
+        addMode(QString("Layer %1").arg(i + 1), "layer" + QString::number(i), layerKeys[i]);
+    addMode("Events", "events", Qt::Key_F8);
     modes[0]->setChecked(true);
+    modeMenu->addSeparator();
+    auto *rename = action(modeMenu, "Rename Layer…", "", Qt::Key_F2, [this] { renameLayer(mode); });
+    connect(modes.last(), &QAction::toggled, rename, &QAction::setDisabled);
     auto *draw = menuBar()->addMenu("&Draw");
     bar->addSeparator();
     auto *pens = new QActionGroup(this);
@@ -242,7 +254,10 @@ void Editor::createActions() {
             this, "RPG Make TS",
             "Drag over the tile palette to pick a block. Right-drag on the map to sample tiles. Double-click "
             "a house or tree to select the whole object. The top-left tile erases.\n\n"
-            "F5, F6, F7   Edit layers\nF8   Edit events. Double-click a cell or right-click for a starting "
+            "Hover over the map to see each layer's tile. Double-click a layer or press F2 to name it.\n"
+            "D   Dim other layers     H   Hide higher layers\n"
+            "F5, F6, F7   Edit layers 1–3\nShift+F5, Shift+F6   Edit layers 4–5\n"
+            "F8   Edit events. Double-click a cell or right-click for a starting "
             "position.\n"
             "F9   Edit passage and draw order in Tilesets. Right-click a palette tile for quick access.\n"
             "F10   Manage PNG tilesets\nF11   Edit TypeScript "
@@ -254,7 +269,7 @@ void Editor::createActions() {
     action(help, "About RPG Make TS", "", {}, [this] {
         QMessageBox::about(
             this, "About RPG Make TS",
-            "RPG Make TS 0.9.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
+            "RPG Make TS 0.11.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
     });
 }
 void Editor::chooseMode(int index) {
@@ -266,20 +281,21 @@ void Editor::chooseMode(int index) {
 void Editor::chooseTool(Tool next) {
     tool = next;
     tools[int(tool)]->setChecked(true);
-    if (mode == 3)
+    if (editingEvents())
         chooseMode(0);
     canvas->reset();
     updateInfo();
 }
 void Editor::pick(Stamp stamp) {
     brush = std::move(stamp);
-    if (tool == Tool::Eraser || tool == Tool::Select || mode == 3)
+    if (tool == Tool::Eraser || tool == Tool::Select || editingEvents())
         chooseTool(Tool::Pencil);
     canvas->reset();
     updateInfo();
 }
 void Editor::updateInfo() {
     auto &m = map();
+    updateLayerBar();
     mapInfo->setText(QString("%1: %2  (%3 × %4)")
                          .arg(active, 3, 10, QChar('0'))
                          .arg(mapInfo->fontMetrics().elidedText(m.name, Qt::ElideRight, 180))
@@ -291,7 +307,7 @@ void Editor::updateInfo() {
         m.bounds().contains(cell)
             ? QString("%1, %2").arg(cell.x(), 3, 10, QChar('0')).arg(cell.y(), 3, 10, QChar('0'))
             : "");
-    if (mode == 3)
+    if (editingEvents())
         hint->setText("Double-click to edit an event. Right-click to set the starting position.");
     else
         hint->setText(QString("%1    •    %2 × %3    •    Right-drag to sample tiles")

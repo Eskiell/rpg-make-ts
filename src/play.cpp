@@ -51,7 +51,7 @@ void drawFrame(QPainter &p, const Project &project, const Tiles &tiles, const Fr
                 tiles.draw(p, it.value(),
                            QRect(origin.x() / Tile, origin.y() / Tile, viewport.width() / Tile + 2,
                                  viewport.height() / Tile + 2),
-                           Tile, -1, false, pass);
+                           Tile, pass);
                 p.restore();
             };
             drawMap(Tiles::Pass::Below);
