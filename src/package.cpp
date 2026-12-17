@@ -39,7 +39,9 @@ bool packageGame(const Project &p, const QString &folder, QString &error) {
         error = staging.errorString();
         return false;
     }
-    if (!saveProject(p, staging.filePath("Game.rpgw"), error))
+    auto game = p;
+    game.prefabs.clear();
+    if (!saveProject(game, staging.filePath("Game.rpgw"), error))
         return false;
     auto native = [](const QString &path) {
 #ifdef Q_OS_WIN

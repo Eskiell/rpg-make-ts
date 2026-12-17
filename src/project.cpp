@@ -1,4 +1,5 @@
 #include "project.h"
+#include <algorithm>
 #include <cmath>
 
 namespace rpg {
@@ -70,6 +71,72 @@ void Map::paint(int layer, Tool tool, QPoint start, QPoint end, const Stamp &bru
         }
     }
 }
+LayerMask Map::contentLayers() const {
+    LayerMask mask;
+    for (int i = 0; i < TileLayerCount; ++i)
+        mask[i] = std::any_of(layers[i].cbegin(), layers[i].cend(), [](int id) { return id != 0; });
+    mask[TileLayerCount] = !events.isEmpty();
+    return mask;
+}
+
+Map Map::extract(QRect area, LayerMask include) const {
+    area &= bounds();
+    Map patch("Prefab", area.size(), 0);
+    for (int i = 0; i < TileLayerCount; ++i)
+        if (include[i])
+            patch.layers[i] = sample(i, area).cells;
+    if (include[TileLayerCount])
+        for (auto it = events.cbegin(); it != events.cend(); ++it)
+            if (const auto cell = pos(it.key()); area.contains(cell))
+                patch.events.insert(patch.key(cell - area.topLeft()), it.value());
+    return patch;
+}
+
+Placement Map::canPlace(const Map &patch, QPoint at, LayerMask include) const {
+    if (!bounds().contains(QRect(at, patch.size)))
+        return Placement::Outside;
+    if (include.none())
+        return Placement::Protected;
+    if (include[TileLayerCount])
+        for (auto it = patch.events.cbegin(); it != patch.events.cend(); ++it)
+            if (events.contains(key(at + patch.pos(it.key()))))
+                return Placement::EventConflict;
+    return Placement::Ready;
+}
+
+Placement Map::place(const Map &patch, QPoint at, LayerMask include) {
+    auto result = canPlace(patch, at, include);
+    if (result != Placement::Ready)
+        return result;
+    for (int i = 0; i < TileLayerCount; ++i)
+        if (include[i])
+            for (int k = 0; k < patch.layers[i].size(); ++k)
+                if (int id = patch.layers[i][k])
+                    set(i, at + patch.pos(k), id);
+    if (include[TileLayerCount])
+        for (auto it = patch.events.cbegin(); it != patch.events.cend(); ++it)
+            events.insert(key(at + patch.pos(it.key())), it.value());
+    return Placement::Ready;
+}
+
+// Mirror the default Game_Map and Game_Player rules without running project scripts in the editor.
+Collision Project::collisionAt(const Map &map, QPoint cell) const {
+    bool passable = map.tile(0, cell) != 0;
+    for (int i = TileLayerCount - 1; i >= 0; --i) {
+        int id = map.tile(i, cell);
+        if (id && passage[id] != Inherit) {
+            passable = passage[id] == Open;
+            break;
+        }
+    }
+    if (!passable)
+        return Collision::Terrain;
+    auto it = map.events.constFind(map.key(cell));
+    if (it == map.events.cend() || !it->solid)
+        return Collision::Free;
+    return it->condition ? Collision::ConditionalEvent : Collision::SolidEvent;
+}
+
 Project::Project() : passage(Builtins, Inherit) {
     maps.insert(1, Map("Map001"));
     for (int id : {1, 2, 3, 5, 6, 7, 28, 29, 30, 31, 86, 87, 133, 134, 135, 136, 137, 138})
@@ -93,12 +160,15 @@ bool Project::references(int id, QSize newSize) const {
     QRect allowed({0, 0}, newSize);
     if (startMap == id && !allowed.contains(start))
         return true;
-    for (const auto &map : maps)
+    auto referencesMap = [&](const Map &map) {
         for (const auto &event : map.events)
             for (const auto &cmd : event.commands)
                 if (cmd.type == CommandType::Transfer && cmd.value == id && !allowed.contains(cmd.target))
                     return true;
-    return false;
+        return false;
+    };
+    return std::any_of(maps.cbegin(), maps.cend(), referencesMap) ||
+           std::any_of(prefabs.cbegin(), prefabs.cend(), referencesMap);
 }
 bool Project::addSheet(QString name, const QImage &image) {
     if (image.isNull() || image.width() != Columns * Tile || image.height() % Tile ||
@@ -332,6 +402,19 @@ Project Project::sample() {
                                        {{CommandType::Battle, "", 0, {}}, {CommandType::Switch, "", 1, {}}}};
     grove.events[grove.key({17, 9})] = {
         "Treasure", 4, true, false, true, 1, {{CommandType::Item, "", 1, {}}}};
+    LayerMask objects;
+    objects.set(2);
+    auto apple = village.extract({9, 2, 2, 3}, objects);
+    apple.name = "Apple tree";
+    LayerMask details;
+    details.set(1);
+    auto garden = village.extract({6, 15, 5, 5}, details);
+    garden.name = "Vegetable garden";
+    auto building = objects | details;
+    building.set(TileLayerCount);
+    auto lodge = village.extract({4, 2, 5, 6}, building);
+    lodge.name = "Inn with entrance";
+    p.prefabs = {apple, garden, lodge};
     p.maps = {{1, village}, {2, inn}, {3, grove}};
     return p;
 }

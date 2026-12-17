@@ -10,16 +10,38 @@ The map workflow follows the [RPG Maker XP mapping manual](https://www.rpg-maker
 - Select a layer in the strip above the map or the **Mode** menu. The active tab turns blue. Use F5, F6 and F7 for layers 1–3, Shift+F5 for layer 4 and Shift+F6 for layer 5. F8 selects **Events** and shows visible layers at full brightness.
 - Each tile tab shows the number of tiles on that layer. Hover over the map to see the tile ID at the cursor alongside the count. The **Events** tab keeps its thumbnail and shows the event name at that position.
 - Click the eye on a tab to hide or show that layer without changing the selection. A crossed-out eye means the layer is hidden. Click it again to edit that layer. The editor remembers visibility separately for each map until you close the project. Choose **View → Show All Layers** to restore the current map.
+- Click the padlock on a layer or **Events** to protect its contents while keeping them visible. Locks apply to the current map for this editing session. You can still sample and copy locked tiles.
+- **Alt/Option-click an eye** to isolate that layer. Repeat on the same eye to restore the previous view and selection mode. Picking a different tab exits isolation.
+- **Alt/Option-click the map** to select the top visible event or tile layer without painting. Repeat at the same cell to cycle through the stack, including tiles drawn above characters.
 - Double-click a layer tab or press F2 to name the active layer on this map. Leave the name blank to restore the numbered label. Layer names support undo and redo.
 - **Dim others** (D) highlights the active layer by default. **Hide above** (H) temporarily hides higher layers and events. Press H again to restore their individual visibility settings. These controls only affect the editor. Playtesting and exports use the full map.
 - Click a tile or drag across the palette to select a stamp. Double-click a built-in tree, house, well or lamp to pick all its tiles together. Right-drag on the canvas to sample the active layer. The top-left tile is transparent.
-- Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). The Select tool copies, cuts and clears visible tile layers together. Pasting skips hidden layers. Click to place or press Escape to cancel. Events are edited separately.
+- Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). Select copies visible tile layers together. Cut, delete and paste skip hidden and locked layers. Click to place or press Escape to cancel. Events are edited separately.
 - Press 1, 2 or 4 for full, half or quarter scale. G toggles the grid.
 - **Tools → Material Manager** imports and exports PNG sheets. An imported sheet must be 256 pixels wide with complete rows of 32-pixel tiles. All maps share the palette. Imports are embedded in the project.
 - **F9 → Tilesets** controls passage and draw order for built-in and imported tiles. Right-click a tile or selection in the palette to open its settings directly. Click or drag across tiles to select them. Changes affect every use of the selected tiles throughout the project.
 - For a tree, select the four canopy tiles and choose **Walk behind**. They draw above the player and map events. Movement follows the ground underneath, so water and fences still block the path. Select the two trunk tiles and choose **Solid base**. The built-in trees already use these settings.
 - To adjust either rule independently, use **Passage** and **Draw order**. The highest layer with an explicit passage setting controls movement. The blue arrow marks tiles drawn above characters. The preview shows the drawing order. Press **OK** and then **F12** to try walking through the map.
 - **File → Export Map as PNG** renders all five tile layers at full size without the grid, events or start marker.
+
+### Inspect collisions
+
+Press **C** or click **Collisions**. Red cells block movement under the default TypeScript rules. Amber cells contain a solid event that depends on a switch. Hover over a cell to see the reason in the status bar. The overlay checks the entire map, including hidden layers. It follows passage settings from F9, so a walk-behind canopy can have passable ground underneath it.
+
+The preview assumes the initial event state. Use F12 to test custom movement scripts, switch changes or events that run once.
+
+### Reuse a selection as a prefab
+
+1. Press **S** and drag over an area. Right-click the selection and choose **Save Selection as Prefab…** or use **Cmd/Ctrl+Shift+P**.
+2. Name the prefab and choose which visible layers and events to include. Uncheck the ground to keep the terrain at the destination.
+3. On any map in the project, press **B** to open **Prefab Library**. Double-click a prefab or click **Place**. A green outline marks a valid position. A red outline means the prefab would extend off the map, replace an existing event or have no editable content.
+4. Click to place independent copies. Press **Esc** or right-click to finish. Transparent cells leave the destination intact. Hidden and locked destination layers are skipped. Each placement is one undo step.
+
+Event commands and their transfer destinations are copied. The player start stays on its original map. Rename or delete library entries without changing placed copies. The sample project includes an apple tree, a vegetable garden and an inn with an entrance.
+
+The library is saved in the project starting with version 0.13.0. Older editors may discard it on save. Game exports contain the placed copies and omit the editor library.
+
+### Opening older projects
 
 Three-layer TypeScript projects open with two empty upper layers. The loader updates the original passage loop in **Game_Map**. If you wrote a custom collision rule, check that it visits layer indices 4 through 0 in descending order. Saving or exporting writes five layers, which requires version 0.10.0 or later to reopen. Use **Save Project As** to keep a copy for the earlier editor.
 
