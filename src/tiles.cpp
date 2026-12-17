@@ -57,15 +57,16 @@ void Tiles::drawTile(QPainter &p, QPoint cell, int id, int scale) const {
         p.drawImage(QRect(cell * scale, QSize(scale, scale)), atlas, source(id));
 }
 void Tiles::draw(QPainter &p, const Map &m, QRect area, int scale, Pass pass, int focusedLayer,
-                 int visibleLayers) const {
+                 LayerMask hidden) const {
     if (pass == Pass::All) {
-        draw(p, m, area, scale, Pass::Below, focusedLayer, visibleLayers);
-        draw(p, m, area, scale, Pass::Above, focusedLayer, visibleLayers);
+        draw(p, m, area, scale, Pass::Below, focusedLayer, hidden);
+        draw(p, m, area, scale, Pass::Above, focusedLayer, hidden);
         return;
     }
     area &= m.bounds();
-    visibleLayers = qBound(0, visibleLayers, TileLayerCount);
-    for (int l = 0; l < visibleLayers; ++l) {
+    for (int l = 0; l < TileLayerCount; ++l) {
+        if (hidden[l])
+            continue;
         p.setOpacity(focusedLayer >= 0 && l != focusedLayer ? 0.46 : 1.);
         for (int y = area.top(); y <= area.bottom(); ++y)
             for (int x = area.left(); x <= area.right(); ++x) {

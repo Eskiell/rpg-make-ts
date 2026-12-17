@@ -41,6 +41,11 @@ class Editor : public QMainWindow {
     QAction *grid, *dim, *hideHigher, *erase, *copy, *paste, *cut;
     QList<QAction *> modes, tools;
     QList<LayerButton *> layerButtons;
+    QMap<int, LayerMask> hiddenByMap;
+    std::array<int, TileLayerCount> tileCounts{};
+    LayerMask hiddenLayers() const;
+    void setLayerVisible(int index, bool visible);
+    void updateTileCounts();
     void createActions();
     void createLayerBar(QGridLayout *layout);
     void updateLayerBar();
@@ -93,7 +98,7 @@ class Canvas : public QWidget {
   private:
     Editor &editor;
     std::optional<Map> preview;
-    std::optional<std::array<Stamp, TileLayerCount>> clipboard;
+    QMap<int, Stamp> clipboard;
     std::optional<Event> copiedEvent;
     bool dragging = false, placing = false, sampling = false;
     QPoint origin, previous;

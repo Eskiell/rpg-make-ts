@@ -7,12 +7,13 @@ The map workflow follows the [RPG Maker XP mapping manual](https://www.rpg-maker
 ## Edit a map
 
 - Right-click the project or a map in the tree to create a child map. Double-click a map to change its name, parent or dimensions. Cropping can remove tiles and events. Move any player start or transfer destinations outside the new bounds first.
-- Select a layer in the strip above the map or the **Mode** menu. The active tab turns blue. Use F5, F6 and F7 for layers 1–3, Shift+F5 for layer 4 and Shift+F6 for layer 5. F8 selects **Events** and shows all layers at full brightness.
-- Hover over a map cell to see the tile image and ID on each layer, plus any event at that position. Move off the map to see tile and event counts.
+- Select a layer in the strip above the map or the **Mode** menu. The active tab turns blue. Use F5, F6 and F7 for layers 1–3, Shift+F5 for layer 4 and Shift+F6 for layer 5. F8 selects **Events** and shows visible layers at full brightness.
+- Each tile tab shows the number of tiles on that layer. Hover over the map to see the tile ID at the cursor alongside the count. The **Events** tab keeps its thumbnail and shows the event name at that position.
+- Click the eye on a tab to hide or show that layer without changing the selection. A crossed-out eye means the layer is hidden. Click it again to edit that layer. The editor remembers visibility separately for each map until you close the project. Choose **View → Show All Layers** to restore the current map.
 - Double-click a layer tab or press F2 to name the active layer on this map. Leave the name blank to restore the numbered label. Layer names support undo and redo.
-- **Dim others** (D) highlights the active layer by default. **Hide above** (H) hides higher layers and events. You can combine both options. These settings only affect the editor.
+- **Dim others** (D) highlights the active layer by default. **Hide above** (H) temporarily hides higher layers and events. Press H again to restore their individual visibility settings. These controls only affect the editor. Playtesting and exports use the full map.
 - Click a tile or drag across the palette to select a stamp. Double-click a built-in tree, house, well or lamp to pick all its tiles together. Right-drag on the canvas to sample the active layer. The top-left tile is transparent.
-- Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). The Select tool copies, cuts and clears all five tile layers together. After pasting, click to place or press Escape to cancel. Events are edited separately.
+- Use Pencil (P), Rectangle (R), Ellipse (O), Flood Fill (F), Select (S) and Eraser (M). The Select tool copies, cuts and clears visible tile layers together. Pasting skips hidden layers. Click to place or press Escape to cancel. Events are edited separately.
 - Press 1, 2 or 4 for full, half or quarter scale. G toggles the grid.
 - **Tools → Material Manager** imports and exports PNG sheets. An imported sheet must be 256 pixels wide with complete rows of 32-pixel tiles. All maps share the palette. Imports are embedded in the project.
 - **F9 → Tilesets** controls passage and draw order for built-in and imported tiles. Right-click a tile or selection in the palette to open its settings directly. Click or drag across tiles to select them. Changes affect every use of the selected tiles throughout the project.

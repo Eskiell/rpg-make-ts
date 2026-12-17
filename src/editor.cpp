@@ -178,7 +178,16 @@ void Editor::createActions() {
     auto *v = menuBar()->addMenu("&View");
     grid = action(v, "Show Grid", "", Qt::Key_G, [this] { canvas->update(); });
     dim = action(v, "Dim Other Layers", "", Qt::Key_D, [this] { canvas->update(); });
-    hideHigher = action(v, "Hide Higher Layers", "", Qt::Key_H, [this] { canvas->update(); });
+    hideHigher = action(v, "Hide Higher Layers", "", Qt::Key_H, [this] {
+        updateLayerBar();
+        canvas->update();
+    });
+    action(v, "Show All Layers", "", {}, [this] {
+        hiddenByMap.remove(active);
+        hideHigher->setChecked(false);
+        updateInfo();
+        canvas->update();
+    });
     for (auto a : {grid, dim, hideHigher})
         a->setCheckable(true);
     grid->setChecked(true);
@@ -254,7 +263,9 @@ void Editor::createActions() {
             this, "RPG Make TS",
             "Drag over the tile palette to pick a block. Right-drag on the map to sample tiles. Double-click "
             "a house or tree to select the whole object. The top-left tile erases.\n\n"
-            "Hover over the map to see each layer's tile. Double-click a layer or press F2 to name it.\n"
+            "Hover over the map to see tile IDs and event previews. Double-click a layer or press F2 to name "
+            "it.\n"
+            "Click an eye to hide or show a layer. View → Show All Layers restores the map.\n"
             "D   Dim other layers     H   Hide higher layers\n"
             "F5, F6, F7   Edit layers 1–3\nShift+F5, Shift+F6   Edit layers 4–5\n"
             "F8   Edit events. Double-click a cell or right-click for a starting "
@@ -269,7 +280,7 @@ void Editor::createActions() {
     action(help, "About RPG Make TS", "", {}, [this] {
         QMessageBox::about(
             this, "About RPG Make TS",
-            "RPG Make TS 0.11.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
+            "RPG Make TS 0.12.0\nC++ and Qt editor with TypeScript game scripts.\nProject format: .rpgw");
     });
 }
 void Editor::chooseMode(int index) {
@@ -307,7 +318,9 @@ void Editor::updateInfo() {
         m.bounds().contains(cell)
             ? QString("%1, %2").arg(cell.x(), 3, 10, QChar('0')).arg(cell.y(), 3, 10, QChar('0'))
             : "");
-    if (editingEvents())
+    if (hiddenLayers()[mode])
+        hint->setText("This layer is hidden. Click its eye to edit it.");
+    else if (editingEvents())
         hint->setText("Double-click to edit an event. Right-click to set the starting position.");
     else
         hint->setText(QString("%1    •    %2 × %3    •    Right-drag to sample tiles")
@@ -317,12 +330,14 @@ void Editor::updateInfo() {
 }
 void Editor::switchMap(int id) {
     active = id;
+    updateTileCounts();
     canvas->reset();
     scroll->horizontalScrollBar()->setValue(0);
     scroll->verticalScrollBar()->setValue(0);
     updateInfo();
 }
 void Editor::refresh(bool rebuild) {
+    updateTileCounts();
     if (rebuild) {
         setWindowTitle(project.title + "[*] — RPG Make TS");
         tiles = Tiles(project);
@@ -362,6 +377,7 @@ void Editor::commit(Project next, int id, const QString &label, bool rebuild) {
         int target = redo ? id : old;
         bool sheetsChanged = project.passage.size() != (redo ? next : previous).passage.size();
         project = redo ? next : previous;
+        hiddenByMap.removeIf([this](auto it) { return !project.maps.contains(it.key()); });
         bool switched = active != target;
         active = target;
         if (sheetsChanged)
@@ -500,6 +516,7 @@ void Editor::editEvent(QPoint pos) {
     }
 }
 void Editor::load(Project next, QString path) {
+    hiddenByMap.clear();
     project = std::move(next);
     file = path;
     active = project.startMap;

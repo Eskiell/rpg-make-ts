@@ -221,19 +221,27 @@ void upperLayers() {
     TestGame game(p);
     game.expect("Main.map.passable(0, 0) && !Main.map.passable(1, 0) && !Main.map.passable(2, 0)");
     const Tiles tiles(p);
-    auto render = [&](int focus, int visible = TileLayerCount) {
+    auto render = [&](int focus, LayerMask hidden = {}) {
         QImage image(Tile, Tile, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
         QPainter painter(&image);
-        tiles.draw(painter, map, {0, 0, 1, 1}, Tile, Tiles::Pass::All, focus, visible);
+        tiles.draw(painter, map, {0, 0, 1, 1}, Tile, Tiles::Pass::All, focus, hidden);
         painter.end();
         return image;
     };
-    const auto ground = render(-1, 1);
-    const auto water = render(-1, 4);
+    LayerMask hidden;
+    hidden.set(4);
+    const auto water = render(-1, hidden);
+    CHECK(render(3, hidden) == water);
+    hidden.set(3);
+    const auto ground = render(-1, hidden);
     CHECK(ground != water && render(4) == ground && render(-1) == ground);
     CHECK(render(3) != water && render(3) != ground);
-    CHECK(render(3, 4) == water && render(2, 3) != ground);
+    CHECK(render(2, hidden) != ground);
+    hidden.set(0);
+    CHECK(render(-1, hidden).pixelColor(8, 8).alpha() == 0);
+    hidden.reset(4);
+    CHECK(render(-1, hidden) == ground);
 }
 void trees() {
     auto p = Project::sample();
@@ -682,10 +690,10 @@ function pending(
     index.build(scripts);
     CHECK(index.at(0, scripts[0].source.indexOf("Starter")).targets.isEmpty());
 }
-void capture(QWidget *w, const char *name) {
+void capture(QWidget *w, const char *name, QRect region = {}) {
     auto out = qEnvironmentVariable("RPG_PREVIEWS");
     if (!out.isEmpty()) {
-        auto pix = w->grab();
+        auto pix = w->grab(region.isEmpty() ? w->rect() : region);
         CHECK(pix.save(out + "/" + name + ".png"));
     }
 }
@@ -801,15 +809,14 @@ void gui() {
     hide->click();
     CHECK(dim->isChecked() && !hide->isChecked());
     CHECK(terrain->isChecked() && terrain->accessibleName().contains("Terrain"));
-    CHECK(fifth->accessibleName() == "Layer 5" && fifth->accessibleDescription() == "Empty layer");
+    CHECK(fifth->accessibleName() == "Layer 5" && fifth->accessibleDescription() == "0 tiles");
     QTest::mouseClick(trees, Qt::LeftButton);
     CHECK(ed.currentLayer() == 2 && trees->isChecked() && !terrain->isChecked());
     CHECK(trees->toolTip().contains("Double-click to rename"));
     QTest::mouseMove(canvas, {9 * Tile + 8, 2 * Tile + 8});
-    CHECK(trees->accessibleDescription() == "Tile 36" && fifth->accessibleDescription() == "Empty");
-    const auto image = terrain->grab().toImage();
-    const auto center = QPoint(22, 22) * image.devicePixelRatio();
-    CHECK(image.pixelColor(center) == villageTiles().pixelColor(Tiles::source(1).topLeft() + QPoint(16, 16)));
+    CHECK(trees->accessibleDescription().endsWith(" tiles · Tile 36"));
+    CHECK(terrain->accessibleDescription() == "936 tiles · Tile 1" &&
+          fifth->accessibleDescription() == "0 tiles");
     capture(&ed, "layer-focus");
     auto trigger = [&](QString text) {
         for (auto *a : ed.findChildren<QAction *>()) {
@@ -820,6 +827,55 @@ void gui() {
         }
         throw std::runtime_error("Missing action " + text.toStdString());
     };
+    auto *details = ed.findChild<QToolButton *>("layerTab2");
+    CHECK(details);
+    auto *detailEye = details->findChild<QToolButton *>();
+    auto *treeEye = trees->findChild<QToolButton *>();
+    auto *eventEye = events->findChild<QToolButton *>();
+    for (auto *tab : {terrain, details, trees, fourth, fifth, events}) {
+        auto *eye = tab->findChild<QToolButton *>();
+        CHECK(eye && eye->isChecked() && eye->isEnabled());
+    }
+    const Map before = ed.map();
+    auto cellImage = [canvas](int x, int y) {
+        return canvas->grab(QRect(x * Tile, y * Tile, Tile, Tile)).toImage();
+    };
+    const auto fence = cellImage(3, 8);
+    QTest::mouseClick(detailEye, Qt::LeftButton);
+    CHECK(!detailEye->isChecked() && detailEye->toolTip().contains("Show") && trees->isChecked());
+    CHECK(cellImage(3, 8) != fence);
+    const auto mira = cellImage(14, 11);
+    QTest::mouseClick(eventEye, Qt::LeftButton);
+    CHECK(!eventEye->isChecked() && cellImage(14, 11) != mira);
+    QTest::mouseClick(eventEye, Qt::LeftButton);
+    CHECK(cellImage(14, 11) == mira && !detailEye->isChecked());
+    QTest::mouseMove(canvas, {14 * Tile + 8, 11 * Tile + 8});
+    CHECK(events->accessibleDescription() == "Mira");
+    capture(&ed, "layer-eyes");
+    auto captureStrip = [&](const char *name) {
+        capture(ed.centralWidget(), name, terrain->geometry().united(events->geometry()));
+    };
+    captureStrip("layer-strip");
+    ed.resize(ed.minimumSize());
+    CHECK(terrain->width() > 2 * detailEye->width());
+    captureStrip("layer-strip-compact");
+    ed.resize(1440, 930);
+    QTest::mouseClick(treeEye, Qt::LeftButton);
+    CHECK(trees->isChecked() && !treeEye->isChecked());
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, {9 * Tile + 8, 2 * Tile + 8});
+    CHECK(ed.map() == before && !ed.isWindowModified());
+    QTest::keyClick(canvas, Qt::Key_H);
+    CHECK(!eventEye->isEnabled() && !eventEye->isChecked());
+    QTest::keyClick(canvas, Qt::Key_H);
+    CHECK(eventEye->isChecked() && !detailEye->isChecked() && !treeEye->isChecked());
+    auto *town = tree->topLevelItem(0)->child(0);
+    tree->setCurrentItem(town->child(0));
+    CHECK(treeEye->isChecked() && detailEye->isChecked());
+    tree->setCurrentItem(town);
+    CHECK(!treeEye->isChecked() && !detailEye->isChecked());
+    trigger("Show All Layers");
+    CHECK(treeEye->isChecked() && detailEye->isChecked() && !ed.isWindowModified());
+    CHECK(cellImage(3, 8) == fence);
     QTest::keyClick(canvas, Qt::Key_F6);
     CHECK(ed.currentLayer() == 1);
     QTest::mouseClick(palette, Qt::LeftButton, {}, QPoint(3 * 32 + 8, 32 + 8));
@@ -860,18 +916,35 @@ void gui() {
     QTest::mouseClick(palette, Qt::LeftButton, {}, QPoint(8, 4 * Tile + 8));
     QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(12 * Tile + 8, 6 * Tile + 8));
     CHECK(ed.map().tile(3, {12, 6}) == 4 && ed.map().tile(4, {12, 6}) == TreeTop);
-    CHECK(fifth->isChecked() && fourth->accessibleDescription() == "Tile 4" &&
-          fifth->accessibleDescription() == "Tile 32");
+    CHECK(fifth->isChecked() && fourth->accessibleDescription() == "1 tile · Tile 4" &&
+          fifth->accessibleDescription() == "1 tile · Tile 32");
     capture(&ed, "five-layers");
     QEvent leave(QEvent::Leave);
     QApplication::sendEvent(canvas, &leave);
     CHECK(fifth->accessibleDescription() == "1 tile");
     trigger("Select");
+    auto *fourthEye = fourth->findChild<QToolButton *>();
+    QTest::mouseClick(fourthEye, Qt::LeftButton);
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, {12 * Tile + 8, 6 * Tile + 8});
+    trigger("Cut");
+    CHECK(ed.map().tile(3, {12, 6}) == 4 && ed.map().tile(4, {12, 6}) == 0);
+    trigger("Undo");
+    QTest::mouseClick(fourthEye, Qt::LeftButton);
+    trigger("Paste");
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, {12 * Tile + 8, 9 * Tile + 8});
+    CHECK(ed.map().tile(3, {12, 9}) == 0 && ed.map().tile(4, {12, 9}) == TreeTop);
+    trigger("Undo");
     QTest::mousePress(canvas, Qt::LeftButton, {}, QPoint(12 * 32 + 8, 6 * 32 + 8));
     QTest::mouseRelease(canvas, Qt::LeftButton, {}, QPoint(13 * 32 + 8, 7 * 32 + 8));
     trigger("Cut");
     CHECK(ed.map().tile(3, {12, 6}) == 0 && ed.map().tile(4, {12, 6}) == 0);
     trigger("Undo");
+    QTest::mouseClick(fourthEye, Qt::LeftButton);
+    trigger("Paste");
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, {12 * Tile + 8, 9 * Tile + 8});
+    CHECK(ed.map().tile(3, {12, 9}) == 0 && ed.map().tile(4, {12, 9}) == TreeTop);
+    trigger("Undo");
+    QTest::mouseClick(fourthEye, Qt::LeftButton);
     trigger("Paste");
     QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(12 * 32 + 8, 9 * 32 + 8));
     CHECK(ed.map().tile(1, {12, 9}) == 11 && ed.map().tile(0, {12, 9}) == 3);
@@ -879,7 +952,6 @@ void gui() {
     trigger("1/2");
     CHECK(canvas->width() == ed.map().size.width() * 16);
     trigger("1/1");
-    auto *town = tree->topLevelItem(0)->child(0);
     tree->setCurrentItem(town->child(0));
     CHECK(ed.currentMap() == 2 && fourth->accessibleName() == "Layer 4");
     tree->setCurrentItem(town);

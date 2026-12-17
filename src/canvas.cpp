@@ -118,7 +118,7 @@ void Canvas::reset(bool clearClipboard) {
     dragging = placing = sampling = false;
     selection = {};
     if (clearClipboard) {
-        clipboard.reset();
+        clipboard.clear();
         copiedEvent.reset();
     }
     setFixedSize(editor.map().size * editor.scale);
@@ -133,10 +133,10 @@ void Canvas::paintEvent(QPaintEvent *event) {
     int s = ed.scale;
     const auto &map = preview ? *preview : ed.map();
     QRect area(cell(event->rect().topLeft()), cell(event->rect().bottomRight()));
-    const bool dim = !ed.editingEvents() && ed.dim->isChecked();
-    const bool hide = !ed.editingEvents() && ed.hideHigher->isChecked();
+    const auto hidden = ed.hiddenLayers();
+    const bool dim = !ed.editingEvents() && !hidden[ed.mode] && ed.dim->isChecked();
     checks(p, event->rect(), dim);
-    ed.tiles.draw(p, map, area, s, Tiles::Pass::All, dim ? ed.mode : -1, hide ? ed.mode + 1 : TileLayerCount);
+    ed.tiles.draw(p, map, area, s, Tiles::Pass::All, dim ? ed.mode : -1, hidden);
     if (ed.grid->isChecked() || ed.editingEvents()) {
         p.setPen(QColor(25, 28, 40, ed.editingEvents() ? 110 : 52));
         for (int x = area.left(); x <= area.right(); ++x)
@@ -144,7 +144,7 @@ void Canvas::paintEvent(QPaintEvent *event) {
         for (int y = area.top(); y <= area.bottom(); ++y)
             p.drawLine(0, y * s, width(), y * s);
     }
-    if (!hide) {
+    if (!hidden[TileLayerCount]) {
         p.save();
         if (dim)
             p.setOpacity(0.46);
@@ -157,7 +157,7 @@ void Canvas::paintEvent(QPaintEvent *event) {
         p.fillRect(rect, QColor(47, 120, 218, 60));
         outline(p, rect);
     }
-    if (!map.bounds().contains(cursorCell) || dragging || sampling)
+    if (hidden[ed.mode] || !map.bounds().contains(cursorCell) || dragging || sampling)
         return;
     QSize size(1, 1);
     auto ghost = [&](const Stamp &stamp) {
@@ -168,10 +168,11 @@ void Canvas::paintEvent(QPaintEvent *event) {
                 ed.tiles.drawTile(p, cursorCell + QPoint(x, y), stamp.tile(x, y), s);
         p.setOpacity(1);
     };
-    if (placing && clipboard)
-        for (auto &stamp : *clipboard)
-            ghost(stamp);
-    else if (!ed.editingEvents() && ed.tool == Tool::Pencil)
+    if (placing) {
+        for (auto it = clipboard.cbegin(); it != clipboard.cend(); ++it)
+            if (!hidden[it.key()])
+                ghost(it.value());
+    } else if (!ed.editingEvents() && ed.tool == Tool::Pencil)
         ghost(ed.brush);
     outline(p, QRect(cursorCell * s, size * s));
 }
@@ -184,9 +185,11 @@ void Canvas::copyArea(bool remove) {
     } else {
         if (selection.isEmpty())
             return;
-        clipboard.emplace();
+        const auto hidden = editor.hiddenLayers();
+        clipboard.clear();
         for (int i = 0; i < TileLayerCount; ++i)
-            (*clipboard)[i] = m.sample(i, selection);
+            if (!hidden[i])
+                clipboard.insert(i, m.sample(i, selection));
     }
     if (remove)
         eraseArea();
@@ -197,9 +200,12 @@ void Canvas::eraseArea() {
     Map m = editor.map();
     if (editor.editingEvents())
         m.events.remove(m.key(selection.topLeft()));
-    else
+    else {
+        const auto hidden = editor.hiddenLayers();
         for (int i = 0; i < TileLayerCount; ++i)
-            m.paint(i, Tool::Rectangle, selection.topLeft(), selection.bottomRight(), {1, {0}});
+            if (!hidden[i])
+                m.paint(i, Tool::Rectangle, selection.topLeft(), selection.bottomRight(), {1, {0}});
+    }
     editor.commitMap(m, "Delete");
 }
 void Canvas::pasteArea() {
@@ -216,7 +222,7 @@ void Canvas::pasteArea() {
             }
         m.events[m.key(selection.topLeft())] = *copiedEvent;
         editor.commitMap(m, "Paste Event");
-    } else if (clipboard) {
+    } else if (!clipboard.isEmpty()) {
         reset();
         placing = true;
         setFocus();
@@ -247,11 +253,15 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
         return;
     origin = previous = cursorCell = cell(e->pos());
     ed.updateInfo();
+    const auto hidden = ed.hiddenLayers();
+    if (hidden[ed.mode])
+        return;
     if (placing) {
-        if (e->button() == Qt::LeftButton && clipboard) {
+        if (e->button() == Qt::LeftButton) {
             Map m = ed.map();
-            for (int i = 0; i < TileLayerCount; ++i)
-                m.paint(i, Tool::Pencil, origin, origin, (*clipboard)[i]);
+            for (auto it = clipboard.cbegin(); it != clipboard.cend(); ++it)
+                if (!hidden[it.key()])
+                    m.paint(it.key(), Tool::Pencil, origin, origin, it.value());
             ed.commitMap(m, "Paste");
         }
         reset();
@@ -334,7 +344,7 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
     update();
 }
 void Canvas::mouseDoubleClickEvent(QMouseEvent *e) {
-    if (editor.editingEvents() && e->button() == Qt::LeftButton) {
+    if (editor.editingEvents() && !editor.hiddenLayers()[editor.mode] && e->button() == Qt::LeftButton) {
         dragging = false;
         editor.editEvent(cell(e->pos()));
     } else
