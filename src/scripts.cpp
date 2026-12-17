@@ -470,6 +470,13 @@ ScriptError ScriptSession::onlineState(QJsonObject &out, bool save) {
     if (!JS_IsBool(visible))
         return {"Invalid map visibility.", -1, 1, "Online"};
     snapshot.insert("onMap", bool(JS_ToBool(vm.ctx, visible)));
+    auto battle = state.property("battle");
+    if (!JS_IsUndefined(battle)) {
+        QJsonObject fight;
+        if (auto error = vm.readObject(battle, fight))
+            return error;
+        snapshot.insert("battle", fight);
+    }
     auto pending = state.property("writes");
     QJsonObject writes;
     if (!JS_IsUndefined(pending)) {

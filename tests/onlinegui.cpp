@@ -1,3 +1,4 @@
+#include "dialogs.h"
 #include "online.h"
 #include <QtTest/QTest>
 #include <QtWidgets>
@@ -98,9 +99,50 @@ void checkLobby(QDialog *lobby) {
             "population did not drop after leaving");
     require(players->count() == 1, "nearby player remained after leaving");
 }
-} // namespace
+void checkBattleWindows(QDialog *lobby) {
+    require(lobby, "missing battle lobby");
+    control<QLineEdit>(lobby, "onlineName")->setText("Rowan");
+    control<QPushButton>(lobby, "testTwoPlayers")->click();
+    const auto games = lobby->findChildren<QDialog *>("onlinePlay");
+    require(games.size() == 2, "battle preview did not open");
+    QObject observer;
+    QStringList text[2];
+    for (int i = 0; i < 2; ++i) {
+        auto *client = games[i]->findChild<WorldClient *>();
+        require(client, "missing battle client");
+        QObject::connect(client, &WorldClient::frameReceived, &observer, [&, i](const Frame &frame) {
+            text[i].clear();
+            for (const auto &value : frame.draws) {
+                const auto row = value.toArray();
+                if (row.at(0) == "text")
+                    text[i].append(row.at(5).toString());
+            }
+        });
+    }
+    require(QTest::qWaitFor([&] { return !text[0].isEmpty() && !text[1].isEmpty(); }, 5000),
+            "waiting for the trail");
+    for (int i = 0; i < 2; ++i) {
+        auto *canvas = control<QWidget>(games[i], "onlineCanvas");
+        games[i]->activateWindow();
+        QTest::keyPress(canvas, Qt::Key_Right);
+        require(QTest::qWaitFor([&] { return text[i].contains("Forest slime"); }, 3000),
+                "walk into the slime");
+        QTest::keyRelease(canvas, Qt::Key_Right);
+    }
+    auto bothSee = [&](const QString &line) {
+        return QTest::qWaitFor([&] { return text[0].contains(line) && text[1].contains(line); }, 3000);
+    };
+    require(bothSee("Party (2)"), "missing battle participants");
+    QTest::keyClick(control<QWidget>(games[1], "onlineCanvas"), Qt::Key_Return);
+    require(bothSee("HP 20 / 32"), "shared health bar did not update");
+    capture(games[0], "shared-battle");
+    QTest::keyClick(control<QWidget>(games[0], "onlineCanvas"), Qt::Key_I);
+    require(QTest::qWaitFor([&] { return text[0].contains("Inventory"); }, 3000), "missing inventory");
+    QTest::keyClick(control<QWidget>(games[1], "onlineCanvas"), Qt::Key_Return);
+    require(bothSee("HP 8 / 32"), "inventory hid shared health");
+}
 
-void onlineGuiTests() {
+void runLobby(const Project &project, void (*check)(QDialog *)) {
     std::exception_ptr failure;
     bool ran = false;
     QTimer timer;
@@ -109,7 +151,7 @@ void onlineGuiTests() {
         auto *lobby = qobject_cast<QDialog *>(QApplication::activeModalWidget());
         ran = true;
         try {
-            checkLobby(lobby);
+            check(lobby);
         } catch (...) {
             failure = std::current_exception();
         }
@@ -119,8 +161,45 @@ void onlineGuiTests() {
             QApplication::exit(1);
     });
     timer.start(0);
-    multiplayerDialog(nullptr, Project::sample());
+    multiplayerDialog(nullptr, project);
     require(ran, "lobby closed before test");
     if (failure)
         std::rethrow_exception(failure);
+}
+} // namespace
+
+void onlineGuiTests() {
+    auto game = Project::sample();
+    runLobby(game, checkLobby);
+    game.startMap = 3;
+    game.start = {8, 9};
+    game.maps[3].effects.transition = "instant";
+    runLobby(game, checkBattleWindows);
+
+    auto event = game.maps[3].events.value(game.maps[3].key({9, 9}));
+    bool checked = false;
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        for (auto *button : dialog->findChildren<QPushButton *>()) {
+            if (button->text() != "Edit…")
+                continue;
+            QTimer::singleShot(0, dialog, [&] {
+                auto *command = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!command)
+                    return;
+                if (auto *box = command->findChild<QCheckBox *>("sharedBattle")) {
+                    checked = box->isVisible() && box->isChecked();
+                    box->click();
+                }
+                command->accept();
+            });
+            button->click();
+            break;
+        }
+        dialog->accept();
+    });
+    require(eventDialog(nullptr, game, 3, event) && checked && !event.commands.first().enabled,
+            "battle sharing toggle was not saved");
 }

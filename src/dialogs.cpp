@@ -39,7 +39,8 @@ QString describe(const Project &p, const Command &c) {
     case CommandType::Item:
         return "Give Item   " + p.items[c.value].name;
     case CommandType::Battle:
-        return "Battle Processing   " + p.enemies[c.value].name;
+        return "Battle Processing   " + p.enemies[c.value].name +
+               (c.enabled ? "   (shared online)" : "   (solo)");
     case CommandType::Recover:
         return "Recover All";
     case CommandType::Script:
@@ -99,7 +100,14 @@ bool commandDialog(QWidget *parent, const Project &p, int map, Command &c) {
     auto *enemies = new QComboBox;
     for (auto &e : p.enemies)
         enemies->addItem(e.name);
-    formPage()->addRow("Enemy", enemies);
+    auto *battle = formPage();
+    battle->addRow("Enemy", enemies);
+    auto *shared = new QCheckBox("Allow other players to join this battle");
+    shared->setObjectName("sharedBattle");
+    shared->setChecked(c.type != CommandType::Battle || c.enabled);
+    shared->setToolTip("Players who trigger the same event online fight one enemy together. "
+                       "Each keeps their own HP, inventory and reward.");
+    battle->addRow("Multiplayer", shared);
     if (c.type == CommandType::Battle)
         enemies->setCurrentIndex(c.value);
     pages->addWidget(new QLabel("Restore the hero to full HP."));
@@ -161,6 +169,7 @@ bool commandDialog(QWidget *parent, const Project &p, int map, Command &c) {
         break;
     case CommandType::Battle:
         c.value = enemies->currentIndex();
+        c.enabled = shared->isChecked();
         break;
     case CommandType::Recover:
         break;

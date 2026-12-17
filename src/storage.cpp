@@ -1,5 +1,6 @@
 #include "project.h"
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QImageReader>
 #include <QJsonArray>
@@ -221,6 +222,26 @@ void upgradePassageLoop(QList<Script> &scripts) {
             script.source.replace(original, updated);
 }
 
+// Upgrade the five interdependent 0.14.0 templates as a group. Never replace a
+// custom F11 section or mix versions if one of the originals was edited.
+void upgradeBattleScripts(QList<Script> &scripts) {
+    static const QStringList sections{"Online", "Interpreter", "Spriteset_Map", "Scene_Battle", "Scene_Item"};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    QList<Script *> originals;
+    for (auto &script : scripts) {
+        if (!sections.contains(script.name))
+            continue;
+        if (!script.enabled || sections.value(originals.size()) != script.name)
+            return;
+        hash.addData(script.source.toUtf8());
+        originals.append(&script);
+    }
+    if (originals.size() == sections.size() &&
+        hash.result().toHex() == "045b50f5fd8f1c1e9a878a0c21fadc07c2b3f6bdbc4829190ea6594ba06e453d")
+        for (auto *script : originals)
+            script->source = scriptTemplate(script->name).source;
+}
+
 Project decode(const QJsonObject &o) {
     check(o["format"] == ProjectFormat && o["language"] == ScriptLanguage);
     Project p;
@@ -349,6 +370,7 @@ Project decode(const QJsonObject &o) {
     }
     if (hasLegacyLayers)
         upgradePassageLoop(p.scripts);
+    upgradeBattleScripts(p.scripts);
     auto start = list(o["start"]);
     p.startMap = number(start.at(0), 1, 999999);
     p.start = {number(start.at(1), 0, MaxExtent - 1), number(start.at(2), 0, MaxExtent - 1)};

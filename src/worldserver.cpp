@@ -10,6 +10,18 @@
 namespace rpg {
 namespace {
 constexpr int SaveInterval = 15000;
+// Only active participants own an encounter. A defeated group can finish its event
+// while another group begins a new encounter at the same location.
+struct Encounter {
+    int map, event, command, enemy;
+    double hp;
+    QStringList fighters;
+
+    QJsonObject snapshot() const {
+        return {{"map", map},     {"event", event}, {"command", command},
+                {"enemy", enemy}, {"hp", hp},       {"fighters", QJsonArray::fromStringList(fighters)}};
+    }
+};
 struct Peer {
     QTcpSocket *socket;
     quint64 id;
@@ -18,6 +30,7 @@ struct Peer {
     bool active = false;
     QString name, path, keyHash;
     std::unique_ptr<ScriptSession> game;
+    std::shared_ptr<Encounter> battle;
     QStringList pressed, held;
     Frame frame;
     QJsonObject pose;
@@ -147,6 +160,56 @@ struct WorldServer::Impl {
         statusRevision = ++serial;
         revisions[map] = {serial, serial};
     }
+    void leaveBattle(Peer &peer) {
+        if (!peer.battle)
+            return;
+        peer.battle->fighters.removeOne(peer.name);
+        revisions[peer.battle->map].roster = ++serial;
+        peer.battle.reset();
+    }
+    bool updateBattle(Peer &peer, int mapId, const Map &map, const QJsonObject &state) {
+        if (state.isEmpty()) {
+            leaveBattle(peer);
+            return true;
+        }
+        const int event = state["event"].toInt(), slot = state["command"].toInt(-1);
+        const int enemy = state["enemy"].toInt();
+        const double hp = state["hp"].toDouble(-1);
+        if (event <= 0 || slot < 0 || enemy <= 0 || enemy > project.enemies.size() || !qIsFinite(hp) ||
+            hp < 0 || hp > project.enemies.at(enemy - 1).hp)
+            return false;
+        const auto origin = map.events.constFind(event - 1);
+        if (origin == map.events.cend() || slot >= origin->commands.size())
+            return false;
+        const auto &command = origin->commands.at(slot);
+        if (command.type != CommandType::Battle || !command.enabled || command.value != enemy - 1)
+            return false;
+        const auto same = [&](const std::shared_ptr<Encounter> &fight) {
+            return fight && fight->map == mapId && fight->event == event && fight->command == slot &&
+                   fight->enemy == enemy;
+        };
+        if (!same(peer.battle)) {
+            leaveBattle(peer);
+            for (const auto &other : std::as_const(connections)) {
+                if (same(other->battle) && other->battle->hp > 0) {
+                    peer.battle = other->battle;
+                    break;
+                }
+            }
+            if (!peer.battle)
+                peer.battle = std::make_shared<Encounter>(Encounter{mapId, event, slot, enemy, hp, {}});
+            peer.battle->fighters.append(peer.name);
+            revisions[mapId].roster = ++serial;
+        } else if (hp < peer.battle->hp) {
+            // Each VM receives the latest HP before its turn. Only server-side F11
+            // scripts can deal damage, and an older snapshot cannot undo a hit.
+            peer.battle->hp = hp;
+            revisions[mapId].roster = ++serial;
+        }
+        if (state["defeated"].toBool())
+            leaveBattle(peer);
+        return true;
+    }
     bool capture(Peer &peer, bool save, QString &error) {
         QJsonObject state;
         if (auto issue = peer.game->onlineState(state, save)) {
@@ -157,6 +220,11 @@ struct WorldServer::Impl {
         if (map == project.maps.cend() ||
             !map->bounds().contains(QPoint(state["x"].toInt(), state["y"].toInt()))) {
             error = "A script returned an invalid player position.";
+            return false;
+        }
+        const auto battle = state.take("battle").toObject();
+        if (peer.active && !updateBattle(peer, map.key(), map.value(), battle)) {
+            error = "A script returned an invalid battle event or enemy HP.";
             return false;
         }
         if (save) {
@@ -199,6 +267,7 @@ struct WorldServer::Impl {
         socket->disconnect(&server);
         if (peer.active) {
             peer.active = false;
+            leaveBattle(peer);
             --population;
             membershipChanged(peer.map);
             worldRevision = ++serial;
@@ -341,15 +410,28 @@ struct WorldServer::Impl {
     }
 
     QJsonObject worldFor(const Peer &peer, int map) const {
-        QJsonArray players;
+        QJsonArray players, battles;
+        QSet<const Encounter *> seen;
+        // Include a finishing hit only for the players who took part.
+        if (peer.battle) {
+            battles.append(peer.battle->snapshot());
+            seen.insert(peer.battle.get());
+        }
         for (const auto &other : std::as_const(connections)) {
             if (&peer == other.get() || !other->active || other->map != map)
                 continue;
+            if (const auto *fight = other->battle.get(); fight && fight->hp > 0 && !seen.contains(fight)) {
+                battles.append(fight->snapshot());
+                seen.insert(fight);
+            }
             const auto &pose = other->pose;
             players.append(QJsonObject{
                 {"name", other->name}, {"x", pose["x"]}, {"y", pose["y"]}, {"graphic", pose["graphic"]}});
         }
-        return {{"players", players}, {"count", population + int(!peer.active)}, {"values", values}};
+        return {{"players", players},
+                {"count", population + int(!peer.active)},
+                {"values", values},
+                {"battles", battles}};
     }
     // Deliver committed writes before each session runs. Ordered turns also make a
     // read-modify-write from two behaviours in the same tick deterministic.

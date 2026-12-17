@@ -9,6 +9,7 @@ interface OnlinePlayer {
 
 interface OnlineWorld {
     players: OnlinePlayer[];
+    battles?: SharedEncounter[];
     count: number;
     values: Record<number, number>;
 }
@@ -49,6 +50,7 @@ class OnlineSession implements OnlineApi {
     private checkpoint?: OnlineSave;
     private lastCheckpoint = 0;
     private safeToExit = false;
+    private activeBattle?: Scene_Battle;
 
     get(id: number): number {
         if (!Number.isInteger(id) || id < 1 || id > 999) throw new RangeError("Online ID must be 1–999.");
@@ -98,6 +100,7 @@ class OnlineSession implements OnlineApi {
     }
 
     updateWorld(world: OnlineWorld): void {
+        Scene_Battle.encounters = world.battles ?? [];
         this.players = world.players;
         this.count = world.count;
         this.values = world.values;
@@ -107,6 +110,14 @@ class OnlineSession implements OnlineApi {
         const {map, player, scene, interpreter} = Main;
         const actor = player.actor();
         const onMap = scene instanceof Scene_Map;
+        const current = scene instanceof Scene_Item ? scene.previous : scene;
+        // A lethal counterattack still leaves the player's last hit on the shared enemy.
+        const defeated = scene instanceof Scene_Gameover && actor.dead();
+        const fight = defeated ? this.activeBattle
+            : current instanceof Scene_Battle && current.shared ? current : undefined;
+        this.activeBattle = defeated ? undefined : fight;
+        const battle = fight
+            ? {...fight.origin, enemy: fight.enemy.id, hp: fight.enemy.hp, defeated} : undefined;
         const safe = (onMap || (scene === null && this.safeToExit)) && !actor.dead()
             && !interpreter["commands"].length && !interpreter["calls"].length;
         // Disconnecting midway through an event or battle resumes the last stable map state.
@@ -120,7 +131,7 @@ class OnlineSession implements OnlineApi {
         return {
             map: map.mapId, x: player.x, y: player.y, px: player.realX(), py: player.realY(),
             facing: player.direction / 2 - 1, step: player.moving() ? player.pattern : 0,
-            graphic: actor.graphic, onMap, writes, save: save ? this.checkpoint : undefined
+            graphic: actor.graphic, onMap, battle, writes, save: save ? this.checkpoint : undefined
         };
     }
 
