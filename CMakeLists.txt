@@ -1,16 +1,15 @@
 cmake_minimum_required(VERSION 3.21)
-project(RPGMakeTS VERSION 0.15.0 LANGUAGES C CXX)
+project(RPGMakeTS VERSION 0.16.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
+option(RPG_SERVER_ONLY "Build the dedicated server without Qt Widgets or editor tools" OFF)
+option(RPG_WITH_POSTGRES "Enable PostgreSQL world storage via libpq" OFF)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Network)
 
 add_library(rpg_core STATIC
-    src/scripts.cpp src/starter.cpp src/scripteditor.cpp
-    src/project.cpp src/package.cpp src/storage.cpp src/tiles.cpp src/art.cpp
-    src/editor.cpp src/canvas.cpp src/layerbar.cpp src/prefabs.cpp src/dialogs.cpp src/play.cpp src/icons.cpp
-    src/effects.cpp src/effectseditor.cpp
-    src/online.h src/online.cpp src/worldserver.cpp src/onlineplay.cpp src/onlinecli.cpp)
+    src/scripts.cpp src/starter.cpp src/project.cpp src/storage.cpp
+    src/online.h src/online.cpp src/worldserver.cpp src/worldstore.cpp src/administration.cpp)
 set_target_properties(rpg_core PROPERTIES AUTOMOC ON)
 file(GLOB game_scripts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.ts")
 qt_add_resources(rpg_core "game_scripts"
@@ -19,10 +18,50 @@ qt_add_resources(rpg_core "runtime"
     PREFIX "/runtime" BASE "${CMAKE_CURRENT_SOURCE_DIR}/src" FILES src/compiler.js)
 include(cmake/TypeScript.cmake)
 target_include_directories(rpg_core PUBLIC src)
-target_link_libraries(rpg_core PUBLIC Qt6::Widgets Qt6::Network)
+target_link_libraries(rpg_core PUBLIC Qt6::Gui Qt6::Network)
+if(RPG_WITH_POSTGRES)
+    find_package(PostgreSQL REQUIRED)
+    target_compile_definitions(rpg_core PRIVATE RPG_WITH_POSTGRES)
+    target_link_libraries(rpg_core PRIVATE PostgreSQL::PostgreSQL)
+endif()
 if(NOT MSVC)
     target_compile_options(rpg_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+if(UNIX)
+    add_executable(RPGMakeTSServer src/servermain.cpp)
+    target_link_libraries(RPGMakeTSServer PRIVATE rpg_core)
+    install(TARGETS RPGMakeTSServer RUNTIME DESTINATION bin)
+    install(PROGRAMS server/panel.py DESTINATION bin RENAME rpg-server)
+    install(DIRECTORY server/web DESTINATION share/rpg-make-ts)
+    install(FILES "${notices}" DESTINATION share/rpg-make-ts)
+endif()
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(rpg_store_tests tests/worldstore.cpp)
+    target_link_libraries(rpg_store_tests PRIVATE rpg_core)
+    add_test(NAME world_store COMMAND rpg_store_tests)
+    if(UNIX)
+        find_package(Python3 3.10 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME server_administration COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/server_admin.py" $<TARGET_FILE:RPGMakeTSServer>)
+            add_test(NAME server_dashboard COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/server_panel.py" $<TARGET_FILE:RPGMakeTSServer>)
+        endif()
+    endif()
+endif()
+if(RPG_SERVER_ONLY)
+    if(NOT UNIX)
+        message(FATAL_ERROR "The dedicated server requires Linux or macOS.")
+    endif()
+    return()
+endif()
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+target_sources(rpg_core PRIVATE src/scripteditor.cpp src/package.cpp src/tiles.cpp src/art.cpp
+    src/editor.cpp src/canvas.cpp src/layerbar.cpp src/prefabs.cpp src/dialogs.cpp src/play.cpp src/icons.cpp
+    src/effects.cpp src/effectseditor.cpp src/onlineplay.cpp src/onlinecli.cpp)
+target_link_libraries(rpg_core PUBLIC Qt6::Widgets)
 add_executable(RPGMakeTS MACOSX_BUNDLE WIN32 src/main.cpp)
 target_link_libraries(RPGMakeTS PRIVATE rpg_core)
 set_target_properties(RPGMakeTS PROPERTIES OUTPUT_NAME "RPG Make TS"
@@ -33,7 +72,6 @@ target_link_libraries(RPGPlayer PRIVATE rpg_core)
 set_target_properties(RPGPlayer PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "RPG Player"
     MACOSX_BUNDLE_GUI_IDENTIFIER "studio.rpgmakets.player")
 add_dependencies(RPGMakeTS RPGPlayer)
-include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_executable(rpg_tests tests/tests.cpp tests/online.cpp tests/onlinegui.cpp)

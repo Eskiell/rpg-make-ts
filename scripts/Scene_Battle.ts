@@ -1,6 +1,7 @@
 interface BattleOrigin {
     event: number;
     command: number;
+    personal?: boolean;
 }
 
 interface SharedEncounter extends BattleOrigin {
@@ -13,6 +14,7 @@ interface SharedEncounter extends BattleOrigin {
 class Scene_Battle {
     // Only the server supplies live encounters. Scripted duels without an origin stay personal.
     static encounters?: readonly SharedEncounter[];
+    static onlineVictory?: (enemy: Game_Enemy, origin?: BattleOrigin) => string;
     readonly shared: boolean;
     fighters: readonly string[] = [];
     enemy: Game_Enemy;
@@ -23,7 +25,7 @@ class Scene_Battle {
 
     constructor(enemyId: number, readonly origin?: BattleOrigin) {
         this.enemy = new Game_Enemy(enemyId);
-        this.shared = !!origin && Scene_Battle.encounters !== undefined;
+        this.shared = !!origin && !origin.personal && Scene_Battle.encounters !== undefined;
         if (this.shared) {
             this.fighters = [this.actor.name];
             this.refreshEnemy();
@@ -72,11 +74,13 @@ class Scene_Battle {
     }
 
     victory(): void {
-        const gold = this.enemy.gold;
-        Main.party.gainGold(gold);
-        const notice = `Defeated ${this.enemy.name}! Received ${gold} gold.`;
-        if (this.shared) Main.interpreter.finishBattle(notice);
-        else Main.message.show(notice);
+        if (Scene_Battle.onlineVictory) {
+            Main.interpreter.finishBattle(Scene_Battle.onlineVictory(this.enemy, this.origin));
+        } else {
+            const gold = this.enemy.gold;
+            Main.party.gainGold(gold);
+            Main.message.show(`Defeated ${this.enemy.name}! Received ${gold} gold.`);
+        }
         Main.scene = new Scene_Map();
     }
 

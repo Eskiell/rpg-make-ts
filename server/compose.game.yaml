@@ -1,0 +1,5 @@
+services:
+  server:
+    volumes:
+      - ./project/Game.rpgw:/game/Game.rpgw:ro
+    command: ["--bind", "0.0.0.0", "--panel-bind", "0.0.0.0", "--max-players", "${RPG_MAX_PLAYERS:-64}", "--world-dir", "/data", "/game/Game.rpgw"]

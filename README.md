@@ -223,7 +223,7 @@ The server runs the project's TypeScript for each player. Clients send key chang
 
 The server groups players by map, event, command position and enemy. Separate slimes have independent HP. Each surviving participant runs the remaining event commands once. **Run once** applies per character. A player who disconnects leaves the fight and resumes at their last stable checkpoint. If everyone leaves or loses, the next attempt starts with a fresh enemy.
 
-Offline play and standalone `battle(enemyId)` script calls stay individual. Edit damage in **Game_Actor** or **Game_Battler** and the battle display and rewards in **Scene_Battle**. The editor upgrades the original 0.14.0 **Online**, **Interpreter**, **Spriteset_Map**, **Scene_Battle** and **Scene_Item** sections together when all five are unchanged. If you customized one of them, compare those sections with a new project's F11 scripts and integrate the changes you want. Re-export the game for all players and the server after upgrading.
+Offline play and standalone `battle(enemyId)` script calls stay individual. Edit damage in **Game_Actor** or **Game_Battler** and the battle display and rewards in **Scene_Battle**. The editor upgrades the original 0.14.0 **Online**, **Interpreter**, **Spriteset_Map**, **Scene_Battle** and **Scene_Item** sections together when all five are unchanged. Version 0.16.0 also upgrades the stock 0.15.0 **Online**, **Interpreter** and **Scene_Battle** sections together for administration and reward settings. If you customized one of them, compare those sections with a new project's F11 scripts and integrate the changes you want. Re-export the game for all players and the server after upgrading.
 
 ### Share a rule in F11
 
@@ -240,6 +240,8 @@ if (Online.connected) {
 Shared IDs 1–999 hold finite numbers and default to zero. The sample reserves ID 1 for the lanterns. The server applies writes in player order within a tick. A shared change and a character checkpoint are separate saves, so make one-time shared rewards safe to repeat. The server loads a built-in adapter for older projects without an Online section. To edit that adapter or reference its types in older projects, add [Online.ts](scripts/Online.ts) as an enabled section before **Main**.
 
 ### Run a dedicated server
+
+[RPG Make TS Server](server/README.md) hosts a world on a Linux VPS or a local computer with a private web dashboard. Use it to watch battles and process metrics, edit connected characters, manage chat and bans, tune rewards, and create or restore world backups. The Docker Compose setup includes PostgreSQL. For a local test after building, run `python3 server/panel.py` and open [the dashboard](http://127.0.0.1:8088/). The terminal prints the location of your admin key.
 
 The following commands use the macOS player from an exported game folder. Run the first in one terminal and the second in another. The server needs no display. Use Ctrl+C to save and stop.
 
@@ -291,6 +293,7 @@ The editor accepts an optional project path, `--scripts [project.rpgw]`, `--play
 - `src/compiler.js` hosts the compiler, type checker, source mapping and language service.
 - `src/scripts.cpp` manages QuickJS contexts, diagnostics and calls to the game.
 - `src/play.*` forwards keyboard input and renders the frames returned by the scripts.
+- `server/` contains the web dashboard and deployment scripts. `src/servermain.cpp`, `src/administration.cpp` and `src/worldstore.cpp` run the dedicated server, control the world and persist records.
 - `src/worldserver.cpp`, `src/online*` and `src/worldwire.h` implement the world server, clients, lobby and launch modes.
 - `tests/online*.cpp` exercise multiplayer sessions, world persistence and the two-window lobby.
 - `tests/tests.cpp` checks editing, storage, TypeScript, events, combat and the exported player. Set `RPG_PREVIEWS` to an existing directory to capture test windows.

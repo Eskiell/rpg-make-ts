@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="referrer" content="no-referrer">
+    <title>RPG Make TS Server</title>
+    <link rel="icon" href="/mark.svg">
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/app.js"></script>
+</head>
+<body>
+    <svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <symbol id="icon-dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="10" rx="1.4"/><rect x="14" y="3" width="7" height="6" rx="1.4"/><rect x="3" y="17" width="7" height="4" rx="1.4"/><rect x="14" y="13" width="7" height="8" rx="1.4"/></symbol>
+        <symbol id="icon-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1c0-7 14-7 14 0v1M16 5a3.4 3.4 0 0 1 0 6.5M18 15q4 1 4 5"/></symbol>
+        <symbol id="icon-swords" viewBox="0 0 24 24"><path d="M3 3l5 1 11 12-3 3L4 8zM14 20l6-6m-2 4 3 3M14 7l3-3 4-1-1 5-3 3M4 14l6 6m-7 1 6-6"/></symbol>
+        <symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+        <symbol id="icon-list" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h5"/></symbol>
+        <symbol id="icon-database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8.5" ry="3.5"/><path d="M3.5 6v12c0 4.5 17 4.5 17 0V6M3.5 12c0 4.5 17 4.5 17 0"/></symbol>
+        <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M3 6h6m5 0h7M3 13h11m5 0h2M3 19h2m5 0h11"/><circle cx="11.5" cy="6" r="2.5"/><circle cx="16.5" cy="13" r="2.5"/><circle cx="7.5" cy="19" r="2.5"/></symbol>
+        <symbol id="icon-exit" viewBox="0 0 24 24"><path d="M11 4H5q-2 0-2 2v12q0 2 2 2h6m-1-8h11m-5-5 5 5-5 5"/></symbol>
+        <symbol id="icon-rotate" viewBox="0 0 24 24"><path d="M20 10a8.3 8.3 0 1 0-1 7M20 5v5h-5"/></symbol>
+        <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+        <symbol id="icon-chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></symbol>
+        <symbol id="icon-ram" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10v3m4-3v3m4-3v3m4-3v3M7 18v2m5-2v2m5-2v2"/></symbol>
+        <symbol id="icon-pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+        <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+        <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></symbol>
+        <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+        <symbol id="icon-save" viewBox="0 0 24 24"><path d="M3 3h13l5 5v13H3zM7 3v6h9V3m-9 18v-7h10v7"/></symbol>
+        <symbol id="icon-power" viewBox="0 0 24 24"><path d="M12 2v10m-5-6a8.5 8.5 0 1 0 10 0"/></symbol>
+        <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
+        <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+        <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 22S4 14 4 9a8 8 0 0 1 16 0c0 5-8 13-8 13z"/><circle cx="12" cy="9" r="2.5"/></symbol>
+    </svg>
+    <main id="login">
+        <div class="signin">
+            <div class="landscape"></div>
+            <div class="inset">
+                <div class="brand"><img src="/mark.svg" alt="">RPG Make TS Server</div>
+                <h1>Admin sign in</h1>
+                <p>Use the key in <code>admin.token</code> in your world directory.</p>
+                <form id="auth">
+                    <label>Admin key<input id="key" type="password" autocomplete="current-password" spellcheck="false" required maxlength="512" autofocus></label>
+                    <p class="alert" id="login-message" role="alert" hidden></p>
+                    <button class="primary" type="submit">Sign in <svg><use href="#icon-arrow"/></svg></button>
+                </form>
+                <noscript>Enable JavaScript to use the dashboard.</noscript>
+            </div>
+        </div>
+    </main>
+    <div id="app" hidden>
+        <button id="shade" aria-label="Close navigation" hidden></button>
+        <aside id="sidebar">
+            <div class="brand"><img src="/mark.svg" alt=""><div>RPG Make TS<small>Server</small></div></div>
+            <nav aria-label="Administration">
+                <h2>World</h2>
+                <a href="#overview"><svg><use href="#icon-dashboard"/></svg>Overview</a>
+                <a href="#players"><svg><use href="#icon-people"/></svg>Players <b id="online-count"></b></a>
+                <a href="#battles"><svg><use href="#icon-swords"/></svg>Battles <b id="battle-count"></b></a>
+                <h2>Management</h2>
+                <a href="#console"><svg><use href="#icon-terminal"/></svg>Console</a>
+                <a href="#logs"><svg><use href="#icon-list"/></svg>Logs</a>
+                <a href="#backups"><svg><use href="#icon-database"/></svg>Backups</a>
+                <a href="#settings"><svg><use href="#icon-settings"/></svg>Game rules</a>
+            </nav>
+            <div class="aside-bottom">
+                <span><svg><use href="#icon-lock"/></svg>Administrator</span>
+                <button class="subtle" id="logout"><svg><use href="#icon-exit"/></svg>Sign out</button>
+            </div>
+        </aside>
+        <main class="content">
+            <header class="row">
+                <button class="icon-button" id="menu-button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"><svg><use href="#icon-menu"/></svg></button>
+                <h1 id="page-title" tabindex="-1">Overview</h1>
+                <span id="sync-status"></span>
+                <button class="icon-button" id="refresh" aria-label="Refresh now" title="Refresh now"><svg><use href="#icon-rotate"/></svg></button>
+            </header>
+            <p class="alert" id="connection" role="alert" hidden></p>
+            <section id="overview">
+                <div class="world panel">
+                    <div class="row start">
+                        <span id="running" class="badge dot"></span><span class="row micro"><svg><use href="#icon-clock"/></svg><span id="uptime"></span></span>
+                    </div>
+                    <h2 id="world-title"></h2>
+                    <div class="row start details">
+                        <code id="address"></code><span id="backend"></span>
+                    </div>
+                    <div class="row start">
+                        <button id="power-button"><svg><use href="#icon-power"/></svg><span></span></button>
+                        <button data-action="save"><svg><use href="#icon-save"/></svg>Save world</button>
+                    </div>
+                </div>
+                <div id="metrics">
+                    <article class="panel metric"><h2><svg><use href="#icon-people"/></svg>Online players</h2><div id="online"></div></article>
+                    <article class="panel metric"><h2><svg><use href="#icon-chip"/></svg>CPU usage</h2><div id="cpu"></div></article>
+                    <article class="panel metric"><h2><svg><use href="#icon-ram"/></svg>Memory</h2><div id="memory"></div></article>
+                    <article class="panel metric"><h2><svg><use href="#icon-pulse"/></svg>Latency</h2><div id="latency"></div></article>
+                </div>
+                <div class="columns">
+                    <section class="panel">
+                        <header><h2>Online players</h2><a href="#players">Manage <svg><use href="#icon-arrow"/></svg></a></header>
+                        <div id="roster"></div>
+                    </section>
+                    <section class="panel">
+                        <header><h2>Active battles</h2><a href="#battles">View all <svg><use href="#icon-arrow"/></svg></a></header>
+                        <div id="encounters"></div>
+                    </section>
+                </div>
+                <section class="panel">
+                    <header><h2>Recent activity</h2><a href="#logs">All logs <svg><use href="#icon-arrow"/></svg></a></header>
+                    <div id="activity"></div>
+                </section>
+            </section>
+            <section id="players" hidden>
+                <section class="panel">
+                    <header>
+                        <h2>Connected players</h2>
+                        <label class="search"><svg><use href="#icon-search"/></svg>
+                            <input id="player-search" type="search" aria-label="Search players or maps" placeholder="Search players or maps">
+                        </label>
+                    </header>
+                    <div id="all-players"></div>
+                </section>
+                <section class="panel">
+                    <header><h2>Moderation</h2></header>
+                    <form class="inset row start" id="moderate">
+                        <input aria-label="Character name" name="player" placeholder="Character name" maxlength="16" required>
+                        <button class="danger" type="submit">Ban character</button>
+                    </form>
+                    <div id="restrictions"></div>
+                </section>
+            </section>
+            <section id="battles" hidden>
+                <section class="panel">
+                    <header><h2>Live encounters</h2><span id="fight-summary"></span></header>
+                    <div id="all-battles"></div>
+                </section>
+            </section>
+            <section id="console" hidden>
+                <section class="panel">
+                    <header><h2>Server console</h2><button id="clear" class="subtle">Clear output</button></header>
+                    <div class="terminal" id="output" role="log" tabindex="0"></div>
+                    <form id="command" class="row">
+                        <svg><use href="#icon-terminal"/></svg>
+                        <input name="command" aria-label="Server command" placeholder="Type a command or enter help" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="512" required>
+                        <button type="submit" class="primary">Run</button>
+                    </form>
+                </section>
+                <section class="panel">
+                    <header><h2>Command examples</h2><span>Select one to edit it</span></header>
+                    <div class="inset examples">
+                        <button>help</button><button>status</button><button>players</button><button>save</button>
+                        <button>broadcast &lt;message&gt;</button><button>kick &lt;name&gt;</button><button>ban &lt;name&gt;</button>
+                        <button>unban &lt;name&gt;</button><button>mute &lt;name&gt;</button><button>unmute &lt;name&gt;</button>
+                        <button>teleport &lt;name&gt; &lt;map&gt; &lt;x&gt; &lt;y&gt;</button><button>backup</button>
+                    </div>
+                </section>
+            </section>
+            <section id="logs" hidden>
+                <section class="panel">
+                    <header>
+                        <h2>Server log</h2>
+                        <label class="search"><svg><use href="#icon-search"/></svg><input type="search" id="log-search" aria-label="Search logs" placeholder="Search logs"></label>
+                    </header>
+                    <div id="all-logs"></div>
+                </section>
+            </section>
+            <section id="backups" hidden>
+                <section class="panel">
+                    <header>
+                        <h2>World backups</h2>
+                        <button class="primary" data-action="backup"><svg><use href="#icon-database"/></svg>Create backup</button>
+                    </header>
+                    <p class="inset">Stop the server in <a href="#overview">Overview</a> before restoring a backup. Restoring replaces current world data.</p>
+                    <div id="all-backups"></div>
+                </section>
+            </section>
+            <section id="settings" hidden>
+                <section class="panel">
+                    <header><h2>World rules</h2></header>
+                    <form class="inset" id="rules">
+                        <div class="fields">
+                            <label>Experience multiplier<input name="xp" type="number" required min="0" max="100" step="any"></label>
+                            <label>Gold multiplier<input name="gold" type="number" required min="0" max="100" step="any"></label>
+                            <label>Item drop multiplier<input name="drop" type="number" required min="0" max="100" step="any"></label>
+                            <label>Respawn delay (seconds)<input name="respawn" type="number" required min="0" max="86400"></label>
+                        </div>
+                        <p id="rules-hint">Use 1 for normal rewards. Base XP equals the enemy's maximum HP. Each drop multiplier adds a 10% chance of item #1, capped at 100%. Set respawn to 0 to keep one-time battles cleared.</p>
+                        <div class="row"><button type="reset">Discard changes</button><button type="submit" class="primary">Save rules</button></div>
+                    </form>
+                </section>
+            </section>
+        </main>
+        <dialog id="player" aria-labelledby="profile-title">
+            <header>
+                <h2 id="profile-title"></h2>
+                <button type="button" class="icon-button" aria-label="Close character details" id="close-player"><svg><use href="#icon-close"/></svg></button>
+            </header>
+            <div class="inset">
+                <div class="row start" id="identity"></div>
+                <p id="busy-player" role="status" hidden></p>
+                <div class="tabs row start" role="group" aria-label="Character actions">
+                    <button data-tab="character">Character</button><button data-tab="warp">Teleport</button><button data-tab="discipline">Moderation</button>
+                </div>
+                <form id="character">
+                    <div id="attributes" class="fields"></div>
+                    <h3>Inventory</h3>
+                    <div id="inventory" class="fields"></div>
+                    <button class="primary" type="submit">Save character</button>
+                </form>
+                <form id="warp" hidden>
+                    <p>Choose a walkable tile without an event.</p>
+                    <label>Destination map<select name="map" required></select></label>
+                    <div class="fields" id="position"></div>
+                    <button type="submit" class="primary">Teleport</button>
+                </form>
+                <div id="discipline" hidden></div>
+            </div>
+        </dialog>
+        <dialog id="confirm" aria-labelledby="question" aria-describedby="detail">
+            <form class="inset" method="dialog">
+                <h2 id="question"></h2>
+                <p id="detail"></p>
+                <div class="row">
+                    <button value="cancel" autofocus>Cancel</button>
+                    <button class="danger" id="proceed" value="yes">Confirm</button>
+                </div>
+            </form>
+        </dialog>
+    </div>
+    <div id="notice" role="status" hidden></div>
+</body>
+</html>

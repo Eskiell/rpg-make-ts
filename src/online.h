@@ -28,9 +28,12 @@ class WorldServer final : public QObject {
     explicit WorldServer(const Project &project, QObject *parent = nullptr);
     ~WorldServer() override;
     bool listen(const QHostAddress &address, quint16 port, const QString &storageDir, QString &error,
-                int maxPlayers = DefaultPlayerLimit);
+                int maxPlayers = DefaultPlayerLimit, const QString &database = {});
+    // Local control channel only. Never dispatched from a game connection.
+    QJsonObject administer(const QJsonObject &request);
     quint16 port() const;
     int playerCount() const;
+    bool storageHealthy() const;
     void stop();
   signals:
     void populationChanged(int count);

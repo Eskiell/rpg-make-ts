@@ -50,8 +50,8 @@ class Interpreter {
                 break;
             case 4: {
                 const slot = this.event?.commands.indexOf(command) ?? -1;
-                const origin = command.enabled && slot >= 0 && this.eventMap === Main.map.mapId
-                    ? {event: this.eventId, command: slot} : undefined;
+                const origin = slot >= 0 && this.eventMap === Main.map.mapId
+                    ? {event: this.eventId, command: slot, personal: !command.enabled} : undefined;
                 Main.scene = new Scene_Battle(value + 1, origin);
                 break;
             }

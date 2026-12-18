@@ -430,6 +430,27 @@ ScriptError ScriptSession::setOnlineWorld(const QJsonObject &world) {
     return JS_IsException(result) ? vm.runtimeError() : ScriptError{};
 }
 
+ScriptError ScriptSession::administer(const QJsonObject &request, QJsonObject &result) {
+    auto &vm = *impl;
+    result = {};
+    if (JS_IsUndefined(vm.online))
+        return {"The session is offline.", -1, 1, "Online"};
+    const auto action = request["action"].toString();
+    if (action != "inspect" && action != "edit" && action != "teleport")
+        return {"Unknown character action.", -1, 1, "Online"};
+    vm.limit(action == "teleport" ? 500 : 100);
+    Value handler(vm.ctx, JS_GetPropertyStr(vm.ctx, vm.online, "administer"));
+    if (JS_IsException(handler))
+        return vm.runtimeError();
+    if (!JS_IsFunction(vm.ctx, handler))
+        return {"The project's Online section does not support character administration.", -1, 1, "Online"};
+    Value data(vm.ctx, vm.json(request));
+    if (JS_IsException(data))
+        return vm.runtimeError();
+    Value reply(vm.ctx, JS_Call(vm.ctx, handler, vm.online, 1, &data.value));
+    return vm.readObject(reply, result);
+}
+
 ScriptError ScriptSession::onlineState(QJsonObject &out, bool save) {
     auto &vm = *impl;
     out = {};

@@ -7,11 +7,19 @@ interface OnlinePlayer {
     readonly graphic: number;
 }
 
+interface OnlineRates {
+    xp: number;
+    gold: number;
+    drop: number;
+    respawn: number; // Seconds until a defeated Run once battle can be triggered again.
+}
+
 interface OnlineWorld {
     players: OnlinePlayer[];
     battles?: SharedEncounter[];
     count: number;
     values: Record<number, number>;
+    rates?: OnlineRates;
 }
 
 interface OnlineApi {
@@ -19,6 +27,8 @@ interface OnlineApi {
     readonly name: string;
     readonly players: readonly OnlinePlayer[]; // Other players nearby on this map.
     readonly count: number; // All connected players, including this one.
+    readonly xp: number;
+    readonly rates: Readonly<OnlineRates>;
     get(id: number): number;
     set(id: number, value: number): void;
 }
@@ -33,6 +43,8 @@ interface OnlineSave {
     maxHp: number;
     attack: number;
     gold: number;
+    xp?: number;
+    respawns?: [string, number][];
     steps: number;
     items: Record<number, number>;
     variables: [number, unknown][];
@@ -40,11 +52,20 @@ interface OnlineSave {
     selfSwitches: [string | number, boolean][];
 }
 
+type CharacterRequest =
+    | { action: "inspect" }
+    | { action: "edit", hp?: number, gold?: number, xp?: number, items?: Record<string, number> }
+    | { action: "teleport", map: number, x: number, y: number };
+
 class OnlineSession implements OnlineApi {
     connected = false;
     name = "";
     players: readonly OnlinePlayer[] = [];
     count = 0;
+    xp = 0;
+    rates: OnlineRates = {xp: 1, gold: 1, drop: 1, respawn: 0};
+    private respawns = new Map<string, number>();
+    private nextRespawn = Infinity;
     private values: Record<number, number> = {};
     private writes?: Record<number, number>;
     private checkpoint?: OnlineSave;
@@ -70,6 +91,7 @@ class OnlineSession implements OnlineApi {
         this.updateWorld(world);
         if (Object.keys(saved).length) this.restore(saved);
         else this.chooseStart();
+        Scene_Battle.onlineVictory = (enemy, origin) => this.reward(enemy, origin);
         Main.player.actor().name = this.name = name;
         this.connected = true;
         this.checkpoint = this.capture();
@@ -100,13 +122,113 @@ class OnlineSession implements OnlineApi {
     }
 
     updateWorld(world: OnlineWorld): void {
+        if (world.rates) {
+            const {xp, gold, drop, respawn} = world.rates;
+            if (![xp, gold, drop].every(n => Number.isFinite(n) && n >= 0 && n <= 100)
+                || !Number.isInteger(respawn) || respawn < 0 || respawn > 86400)
+                throw new Error("Invalid world rates.");
+            this.rates = {xp, gold, drop, respawn};
+        }
         Scene_Battle.encounters = world.battles ?? [];
         this.players = world.players;
         this.count = world.count;
         this.values = world.values;
     }
 
+    // Each surviving participant earns their own rewards. Item 1 has a base drop chance of 10%.
+    private reward(enemy: Game_Enemy, origin?: BattleOrigin): string {
+        const {party, map} = Main;
+        const xp = Math.min(999_999_999 - this.xp, Math.round(enemy.maxHp * this.rates.xp));
+        const gold = Math.min(999_999_999 - party.gold, Math.round(enemy.gold * this.rates.gold));
+        this.xp += xp;
+        party.gainGold(gold);
+        let notice = `Defeated ${enemy.name}! Received ${gold} gold and ${xp} XP.`;
+        if (RPG_Data.items[1] && Math.random() < Math.min(1, this.rates.drop * 0.1)) {
+            party.gainItem(1);
+            notice += ` Found ${RPG_Data.items[1].name}.`;
+        }
+        const event = origin && map.events[origin.event - 1];
+        if (event?.["once"] && this.rates.respawn > 0) {
+            const at = Date.now() + this.rates.respawn * 1000;
+            this.respawns.set(event["key"], at);
+            this.nextRespawn = Math.min(this.nextRespawn, at);
+        }
+        return notice;
+    }
+
+    // Absolute server timestamps keep the cooldown running across logouts and restarts.
+    private refreshRespawns(): void {
+        if (!this.respawns.size) return;
+        const now = Date.now();
+        if (now < this.nextRespawn) return;
+        this.nextRespawn = Infinity;
+        for (const [key, at] of this.respawns) {
+            if (at <= now) {
+                Main.selfSwitches.set(key, false);
+                this.respawns.delete(key);
+            } else {
+                this.nextRespawn = Math.min(this.nextRespawn, at);
+            }
+        }
+    }
+
+    // Called by the server between ticks. Player input cannot invoke administrative actions.
+    administer(request: CharacterRequest) {
+        const {player, party, interpreter} = Main;
+        const actor = player.actor();
+        const editable = Main.scene instanceof Scene_Map && !player.moving() && !actor.dead()
+            && !Main.message.visible() && !interpreter["commands"].length && !interpreter["calls"].length;
+        if (request.action !== "inspect" && !editable)
+            throw new Error("Wait until the character is standing still on the map.");
+
+        const integer = (n: number, min: number, max: number) => Number.isSafeInteger(n) && n >= min && n <= max;
+        if (request.action === "edit") {
+            const {hp, gold, xp, items} = request;
+            if (hp !== undefined && !integer(hp, 1, actor.maxHp)) throw new Error("Invalid HP.");
+            if (gold !== undefined && !integer(gold, 0, 999_999_999)) throw new Error("Invalid gold.");
+            if (xp !== undefined && !integer(xp, 0, 999_999_999)) throw new Error("Invalid XP.");
+            const inventory = {...party["items"]};
+            if (items !== undefined) {
+                if (!items || typeof items !== "object" || Array.isArray(items))
+                    throw new Error("Expected an inventory object.");
+                for (const [key, quantity] of Object.entries(items)) {
+                    const id = Number(key);
+                    if (!Number.isSafeInteger(id) || String(id) !== key || !RPG_Data.items[id]
+                        || !integer(quantity, 0, 999_999)) throw new Error("Invalid item ID or quantity.");
+                    if (quantity) inventory[id] = quantity;
+                    else delete inventory[id];
+                }
+            }
+            if (hp === undefined && gold === undefined && xp === undefined && !Object.keys(items ?? {}).length)
+                throw new Error("No character changes supplied.");
+            // Validate every field before committing any part of the edit.
+            if (hp !== undefined) actor.hp = hp;
+            if (gold !== undefined) party.gold = gold;
+            if (xp !== undefined) this.xp = xp;
+            if (items !== undefined) party["items"] = inventory;
+        } else if (request.action === "teleport") {
+            const {map, x, y} = request;
+            const data = RPG_Data.maps[map];
+            if (!Number.isSafeInteger(map) || !data || !integer(x, 0, data.width - 1)
+                || !integer(y, 0, data.height - 1)) throw new Error("Invalid destination.");
+            const target = Main.map.mapId === map ? Main.map : new Game_Map();
+            if (target !== Main.map) target.setup(map);
+            if (!target.passable(x, y) || target.events[y * target.width + x])
+                throw new Error("Choose a walkable destination without a map event.");
+            player.transfer(map, x, y);
+        } else if (request.action !== "inspect") {
+            throw new Error("Unknown character action.");
+        }
+
+        if (request.action !== "inspect") this.checkpoint = this.capture();
+        return {
+            hp: actor.hp, maxHp: actor.maxHp, attack: actor.attack, gold: party.gold, xp: this.xp,
+            items: {...party["items"]}, editable
+        };
+    }
+
     state(save: boolean) {
+        this.refreshRespawns();
         const {map, player, scene, interpreter} = Main;
         const actor = player.actor();
         const onMap = scene instanceof Scene_Map;
@@ -142,6 +264,7 @@ class OnlineSession implements OnlineApi {
         return {
             version: 1, map: map.mapId, x: player.x, y: player.y, direction: player.direction,
             hp: actor.hp, maxHp: actor.maxHp, attack: actor.attack, gold: party.gold, steps: party.steps,
+            xp: this.xp, respawns: [...this.respawns],
             items: {...party["items"]}, switches: [...switches["data"]], selfSwitches: [...selfSwitches["data"]],
             variables: JSON.parse(JSON.stringify([...variables["data"]]))
         };
@@ -158,6 +281,9 @@ class OnlineSession implements OnlineApi {
             (typeof key === "string" || integer(key)) && typeof value === "boolean";
         if (saved.version !== 1 || !integer(saved.maxHp, 1) || !integer(saved.hp, 0, saved.maxHp)
             || !integer(saved.attack, 1) || !integer(saved.gold, 0, 999999999) || !integer(saved.steps)
+            || (saved.xp !== undefined && !integer(saved.xp, 0, 999_999_999))
+            || (saved.respawns !== undefined && !pairs(saved.respawns, (key, at) =>
+                typeof key === "string" && /^[1-9]\d*\/[1-9]\d*\/A$/.test(key) && integer(at)))
             || !pairs(saved.variables, id => integer(id)) || !pairs(saved.switches, flag)
             || !pairs(saved.selfSwitches, flag) || !saved.items || typeof saved.items !== "object"
             || Array.isArray(saved.items)) throw new Error("Invalid online character data.");
@@ -172,11 +298,15 @@ class OnlineSession implements OnlineApi {
         actor.hp = saved.hp || saved.maxHp;
         actor.attack = saved.attack;
         party.gold = saved.gold;
+        this.xp = saved.xp ?? 0;
         party.steps = saved.steps;
         party["items"] = items;
         Main.variables["data"] = new Map(saved.variables);
         Main.switches["data"] = new Map(saved.switches);
         Main.selfSwitches["data"] = new Map(saved.selfSwitches);
+        this.respawns = new Map(saved.respawns);
+        this.nextRespawn = 0;
+        this.refreshRespawns();
 
         // A removed map or newly blocked cell sends the player back to the project start.
         const map = integer(saved.map, 1) ? RPG_Data.maps[saved.map] : undefined;

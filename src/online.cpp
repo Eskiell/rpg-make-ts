@@ -166,6 +166,8 @@ struct WorldClient::Impl {
             } else if (accepted && type == "chat") {
                 emit client.chatReceived(message["name"].toString().left(32),
                                          message["text"].toString().left(wire::MaxChat));
+            } else if (type == "pong" && accepted && message.contains("probe")) {
+                send({{"type", "echo"}, {"probe", message["probe"]}});
             } else if (type != "pong") {
                 finish("Unexpected world server response.");
             }
