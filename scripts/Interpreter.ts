@@ -1,11 +1,21 @@
 class Interpreter {
     eventId = 0;
+    private event?: Game_Event;
+    private eventMap = 0;
     private commands: RPG_EventCommand[] = [];
     private calls: RPG_EventCommand[] = [];
 
     setup(event: Game_Event): void {
         this.eventId = event.id;
+        this.event = event;
+        this.eventMap = Main.map.mapId;
         this.commands = [...event.commands];
+    }
+
+    // Apply immediate unlocks before the notice so a disconnect cannot undo the victory.
+    finishBattle(notice: string): void {
+        while (this.commands[0]?.code === 2) this.execute(this.commands.shift()!);
+        Main.message.show(notice);
     }
 
     // Actions requested by a script run before the next map command.
@@ -38,9 +48,13 @@ class Interpreter {
                 Main.party.gainItem(value + 1);
                 Main.message.show(`Received ${RPG_Data.items[value + 1].name}.`);
                 break;
-            case 4:
-                Main.scene = new Scene_Battle(value + 1);
+            case 4: {
+                const slot = this.event?.commands.indexOf(command) ?? -1;
+                const origin = command.enabled && slot >= 0 && this.eventMap === Main.map.mapId
+                    ? {event: this.eventId, command: slot} : undefined;
+                Main.scene = new Scene_Battle(value + 1, origin);
                 break;
+            }
             case 5:
                 Main.party.recoverAll();
                 Main.message.show("HP fully restored.");

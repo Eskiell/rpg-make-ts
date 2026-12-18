@@ -78,7 +78,7 @@ New maps start with effects off and instant transitions.
 4. Create a chest with **Switch ON** set to 1, **Give Item** and **Run once**. The chest becomes available after the battle. The sample demonstrates this on Pinewood Trail.
 5. For a doorway, use the **None** graphic, **Player Touch** and **Transfer Player**. Coordinates start at zero in the upper left. The status bar shows the cell under the pointer.
 
-F9 opens the database for the hero, items, enemies and passage settings. Events support a single condition and an ordered list of seven command types. Combat is a one-hero, one-enemy encounter. Offline progress lasts for the current session. Online characters use server saves. Audio and multiple event pages are outside this version.
+F9 opens the database for the hero, items, enemies and passage settings. Events support a single condition and an ordered list of seven command types. Each encounter has one enemy. Online players can [fight it together](#fight-the-same-monster). Offline progress lasts for the current session. Online characters use server saves. Audio and multiple event pages are outside this version.
 
 ## Script Editor (F11)
 
@@ -212,7 +212,18 @@ In **The Willow Vale**, keep Rowan at the starting point. In the second window m
 
 **Use trusted networks only.** Traffic, including the random character key, travels over plain TCP. This version has no encrypted transport, server identity verification or account recovery. Keep the port off the public Internet. Connect only to hosts you trust.
 
-The server runs the project's TypeScript for each player. Clients send key changes and chat. The server resolves movement, collisions, transfers and events, then sends drawing commands to the local renderer. Characters can pass one another. Map chat, name tags and the nearby list follow map transfers. Battles, inventory, switches and ordinary map events belong to each character.
+The server runs the project's TypeScript for each player. Clients send key changes and chat. The server resolves movement, collisions, transfers and events, then sends drawing commands to the local renderer. Characters can pass one another. Map chat, name tags and the nearby list follow map transfers. Inventory, switches and ordinary map events belong to each character.
+
+### Fight the same monster
+
+1. In the event editor (F8), edit a **Battle Processing** command. **Allow other players to join this battle** is on by default. Clear it to keep a duel personal even when online.
+2. Use **Shift+F12 → Test with two players**. In The Willow Vale, head east across the bridge to Pinewood Trail. Walk one hero into the slime at (9, 9) and press Enter once. The other player sees the enemy's remaining HP on the map.
+3. Walk the second hero into the same slime. Both battle windows show the party and one health bar. Each player can press Enter to attack or I to open their own inventory. The monster retaliates against the hero who acted if it survives. The other hero can keep attacking while the inventory is open.
+4. With the default stats, the first attack takes the slime from 32 HP to 20. The second brings it to 8. The finishing blow gives each surviving participant 12 gold and unlocks their own chest.
+
+The server groups players by map, event, command position and enemy. Separate slimes have independent HP. Each surviving participant runs the remaining event commands once. **Run once** applies per character. A player who disconnects leaves the fight and resumes at their last stable checkpoint. If everyone leaves or loses, the next attempt starts with a fresh enemy.
+
+Offline play and standalone `battle(enemyId)` script calls stay individual. Edit damage in **Game_Actor** or **Game_Battler** and the battle display and rewards in **Scene_Battle**. The editor upgrades the original 0.14.0 **Online**, **Interpreter**, **Spriteset_Map**, **Scene_Battle** and **Scene_Item** sections together when all five are unchanged. If you customized one of them, compare those sections with a new project's F11 scripts and integrate the changes you want. Re-export the game for all players and the server after upgrading.
 
 ### Share a rule in F11
 

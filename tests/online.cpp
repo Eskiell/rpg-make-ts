@@ -68,9 +68,136 @@ void expectRejection(const Project &game, const OnlineOptions &options) {
     WAIT_FOR(rejected.ended);
     CHECK(!rejected.joined && !rejected.reason.isEmpty());
 }
+
+Project battleGame() {
+    Project game;
+    game.start = {3, 3};
+    auto &map = game.maps[1];
+    const Event slime{
+        "Slime", 6, true, true, true, 0, {{CommandType::Battle, "", 0}, {CommandType::Switch, "", 1}}};
+    map.events[map.key({3, 4})] = slime;
+    map.events[map.key({2, 4})] = slime;
+    game.scripts.append(Script{"Battle probe", R"(
+class BattleProbe extends Behaviour {
+    draw(): void {
+        const actor = Main.player.actor();
+        const slime = Main.map.events[4 * Main.map.width + 3];
+        let state = "";
+        if (Main.scene instanceof Scene_Battle) {
+            state = ["battle", Main.scene.enemy.hp, actor.hp].join("|");
+        } else if (Main.scene instanceof Scene_Item) {
+            state = "inventory";
+        } else if (Main.scene instanceof Scene_Map && Main.switches.get(1) &&
+                   Main.selfSwitches.get("1/" + slime.id + "/A") && !Main.map.eventAt(3, 4)) {
+            state = ["cleared", actor.hp, Main.party.gold, Main.message.visible()].join("|");
+        }
+        Graphics.text(0, 0, 300, 20, state);
+    }
+}
+new BattleProbe();
+)"});
+    return game;
+}
+
+void simultaneousBattleTests() {
+    for (bool shared : {true, false}) {
+        QTemporaryDir world, profiles;
+        CHECK(world.isValid() && profiles.isValid());
+        auto game = battleGame();
+        auto &map = game.maps[1];
+        map.events[map.key({3, 4})].commands[0].enabled = shared;
+        QString error;
+        WorldServer server(game);
+        CHECK(server.listen(QHostAddress::LocalHost, 0, world.path(), error));
+        Peer a(game, {"127.0.0.1", server.port(), "Ada", 1, profiles.path()});
+        WAIT_FOR(a.standing(1, 3, 3));
+        Peer b(game, {"127.0.0.1", server.port(), "Ben", 2, profiles.path()});
+        WAIT_FOR(b.standing(2, 4, 3));
+        b.client.sendInput({"left"}, {});
+        WAIT_FOR(b.standing(2, 3, 3));
+        a.client.sendInput({"down"}, {});
+        b.client.sendInput({"down"}, {});
+        WAIT_FOR(a.shows("battle|32|50") && b.shows("battle|32|50"));
+
+        auto attackTogether = [&] {
+            a.client.sendInput({"return"}, {});
+            b.client.sendInput({"return"}, {});
+        };
+        attackTogether();
+        if (shared) {
+            WAIT_FOR(a.shows("battle|8|45") && b.shows("battle|8|45"));
+            // Both attacks could finish the fight. Settle victory once for each player.
+            attackTogether();
+            WAIT_FOR(a.shows("cleared|45|12|true") && b.shows("cleared|45|12|true"));
+        } else {
+            // Opting out keeps two private enemies on the same event.
+            WAIT_FOR(a.shows("battle|20|45") && b.shows("battle|20|45"));
+            attackTogether();
+            WAIT_FOR(a.shows("battle|8|40") && b.shows("battle|8|40"));
+        }
+    }
+}
+
+void sharedBattleTests() {
+    QTemporaryDir world, profiles;
+    CHECK(world.isValid() && profiles.isValid());
+    auto game = battleGame();
+    QString error;
+    WorldServer server(game);
+    CHECK(server.listen(QHostAddress::LocalHost, 0, world.path(), error));
+    const OnlineOptions ada{"127.0.0.1", server.port(), "Ada", 1, profiles.path()};
+    const OnlineOptions ben{"127.0.0.1", server.port(), "Ben", 2, profiles.path()};
+    const OnlineOptions cora{"127.0.0.1", server.port(), "Cora", 3, profiles.path()};
+    Peer a(game, ada);
+    WAIT_FOR(a.standing(1, 3, 3));
+    Peer b(game, ben);
+    WAIT_FOR(b.standing(2, 4, 3));
+    Peer c(game, cora);
+    WAIT_FOR(c.standing(3, 2, 3));
+
+    a.client.sendInput({"down"}, {});
+    WAIT_FOR(a.shows("battle|32|50"));
+    a.client.sendInput({"return"}, {});
+    WAIT_FOR(a.shows("battle|20|45") && b.shows("In battle  ·  HP 20"));
+
+    // The same enemy type at a different event starts an independent fight.
+    c.client.sendInput({"down"}, {});
+    WAIT_FOR(c.shows("battle|32|50"));
+    b.client.sendInput({"left"}, {});
+    WAIT_FOR(b.standing(2, 3, 3));
+    b.client.sendInput({"down"}, {});
+    WAIT_FOR(b.shows("battle|20|50") && a.shows("battle|20|45"));
+    b.client.sendInput({"return"}, {});
+    WAIT_FOR(a.shows("battle|8|45") && b.shows("battle|8|45"));
+    CHECK(c.shows("battle|32|50"));
+
+    // Victory must also close the teammate's inventory without another counterattack.
+    b.client.sendInput({"i"}, {});
+    WAIT_FOR(b.shows("inventory"));
+    a.client.sendInput({"return"}, {});
+    WAIT_FOR(a.shows("cleared|45|12|true") && b.shows("cleared|45|12|true"));
+    a.client.leave();
+    b.client.leave();
+    WAIT_FOR(server.playerCount() == 1);
+
+    // Disconnect before dismissing the notice. Both players keep exactly one reward,
+    // the post-battle switch and the run-once event's self switch.
+    Peer returnedA(game, ada), returnedB(game, ben);
+    WAIT_FOR(returnedA.shows("cleared|45|12|false") && returnedB.shows("cleared|45|12|false"));
+    c.client.sendInput({"return"}, {});
+    WAIT_FOR(c.shows("battle|20|45"));
+    c.client.leave();
+    WAIT_FOR(server.playerCount() == 2);
+    Peer returnedC(game, cora);
+    WAIT_FOR(returnedC.standing(3, 2, 3));
+    returnedC.client.sendInput({"down"}, {});
+    WAIT_FOR(returnedC.shows("battle|32|50"));
+}
 } // namespace
 
 void onlineTests() {
+    sharedBattleTests();
+    simultaneousBattleTests();
     QTemporaryDir world, profiles, otherProfiles;
     CHECK(world.isValid() && profiles.isValid() && otherProfiles.isValid());
     Project game;

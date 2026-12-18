@@ -1,9 +1,10 @@
 class Scene_Item {
     private window = new Window_Item();
 
-    constructor(private previous: Scene_Map | Scene_Battle) {}
+    constructor(readonly previous: Scene_Map | Scene_Battle) {}
 
     update(): void {
+        if (this.previous instanceof Scene_Battle && this.previous.resolveSharedTurn()) return;
         this.window.update();
         if (Input.trigger(Input.CANCEL) || Input.trigger(Input.MENU)) {
             Main.scene = this.previous;

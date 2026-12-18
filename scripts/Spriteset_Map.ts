@@ -20,6 +20,18 @@ class Spriteset_Map {
             if (event.active() && event.graphic > 0) this.drawCharacter(event, event.graphic);
         }
         this.drawCharacter(Main.player, Main.player.actor().graphic);
+        for (const fight of Scene_Battle.encounters ?? []) {
+            if (fight.map !== Main.map.mapId || fight.hp <= 0) continue;
+            const event = Main.map.events[fight.event - 1];
+            if (!event?.active()) continue;
+            const x = event.realX() - this.ox;
+            const y = event.realY() - this.oy;
+            if (x < -32 || y < -32 || x >= Graphics.WIDTH || y >= Graphics.HEIGHT) continue;
+            const left = Math.max(0, Math.min(x - 46, Graphics.WIDTH - 124));
+            const top = y < 24 ? y + 32 : y - 24;
+            Graphics.rect(left, top, 124, 22, "#421e30", 235, 5, "#ffa280");
+            Graphics.text(left + 5, top, 114, 22, `In battle  ·  HP ${fight.hp}`, 13, "center", "#ffe1cb");
+        }
     }
 
     drawCharacter(character: Game_Character, graphic: number): void {
