@@ -23,8 +23,11 @@ bool digestKey(const QString &key) {
     static const QRegularExpression pattern(R"(\A[0-9a-f]{64}\z)");
     return pattern.match(key).hasMatch();
 }
+bool accountKey(const QString &key) {
+    return key.startsWith("account-") && digestKey(key.mid(8));
+}
 bool validKey(const QString &key) {
-    return key == "world" || key == "admin" || digestKey(key);
+    return key == "world" || key == "admin" || digestKey(key) || accountKey(key);
 }
 bool loadFile(const QString &path, QByteArray &data, int limit) {
     const QFileInfo entry(path);
@@ -110,6 +113,11 @@ struct WorldStore::Impl {
         if (key == "admin")
             return true;
         const auto name = record["name"].toString();
+        if (accountKey(key))
+            return validPlayerName(name) &&
+                   wire::digest(name.toCaseFolded().toUtf8()) == key.mid(8).toLatin1() &&
+                   record["algorithm"] == "scrypt-v1" && digestKey(record["salt"].toString()) &&
+                   digestKey(record["verifier"].toString());
         return digestKey(key) && validPlayerName(name) &&
                wire::digest(name.toCaseFolded().toUtf8()) == key.toLatin1() &&
                digestKey(record["keyHash"].toString()) && !record["save"].toObject().isEmpty();

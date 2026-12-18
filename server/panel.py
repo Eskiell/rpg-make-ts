@@ -2,7 +2,9 @@
 """Run a private web dashboard and its dedicated RPG Make TS world process."""
 
 import argparse
+import hashlib
 import hmac
+import html
 import json
 import os
 import secrets
@@ -56,6 +58,8 @@ class World:
             if not ready.get("ok"):
                 raise ValueError(ready.get("error", "Cannot open world."))
             self.port = ready["port"]
+            self.accounts = ready["accounts"]
+            self.title = ready["title"]
         except BaseException:
             self.close()
             raise
@@ -175,11 +179,107 @@ class Request(BaseHTTPRequestHandler):
             if not 1 <= size <= 65535:
                 return self.fail(413, "Invalid message size.")
             obj = json.loads(self.rfile.read(size))
-            if not isinstance(obj, dict) or not isinstance(obj.get("action"), str):
+            if not isinstance(obj, dict) or not isinstance(obj.get("action"), str) or "channel" in obj:
                 raise ValueError()
         except (ValueError, RecursionError):
             return self.fail(400, "Invalid action.")
         self.api(obj)
+
+
+# The public-facing listener serves only the account form and two JSON routes.
+# All storage and admission decisions remain local to this world process.
+class Accounts(Request):
+    def do_GET(self):
+        item = self.server.assets.get(self.path)
+        if not item:
+            return self.fail(404, "Not found.")
+        self.reply(200, *item)
+
+    def do_POST(self):
+        if self.path not in ("/api/register", "/api/login"):
+            return self.fail(404, "Not found.")
+        host = self.client_address[0]
+        if not self.server.allowed(host):
+            return self.fail(429, "Too many requests. Please wait a minute.")
+        if self.headers.get_content_type() != "application/json" or "Transfer-Encoding" in self.headers:
+            return self.fail(415, "Send a JSON object.")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 1 <= size <= 4096:
+                return self.fail(413, "Invalid request size.")
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError()
+            name, password = data.get("name"), data.get("password")
+            if not isinstance(name, str) or not 1 <= len(name) <= 16 or not all(
+                    c.isalpha() or c.isdecimal() or c in "_-" for c in name):
+                return self.fail(400, "Use 1–16 letters, numbers, underscores or hyphens.")
+            if not isinstance(password, str) or not 1 <= len(password) <= 128:
+                return self.fail(400, "Enter a password of up to 128 characters.")
+            if self.path == "/api/register" and len(password) < 12:
+                return self.fail(400, "Use at least 12 characters for your password.")
+            password = password.encode("utf-8")
+        except (ValueError, RecursionError):
+            return self.fail(400, "Invalid request.")
+        if not self.server.hash_slots.acquire(blocking=False):
+            return self.fail(429, "Please try again shortly.")
+        try:
+            self.authenticate(name, password)
+        except (OSError, ValueError, MemoryError):
+            self.fail(503, "Account service unavailable.")
+        finally:
+            self.server.hash_slots.release()
+
+    def authenticate(self, name, password):
+        def command(action, **fields):
+            return self.server.world.request(dict(channel="accounts", action=action, name=name, **fields))
+
+        creating = self.path == "/api/register"
+        account = {}
+        if not creating:
+            result = command("lookup")
+            if not result.get("ok"):
+                return self.fail(503, "The world is unavailable.")
+            account = result["account"]
+        # Run the same expensive operation for unknown names. Verifiers never leave the private pipe.
+        salt = account.get("salt") or secrets.token_hex(32)
+        verifier = hashlib.scrypt(password, salt=bytes.fromhex(salt), n=1 << 17, r=8, p=1,
+                                  maxmem=192 * 1024 * 1024, dklen=32).hex()
+        if creating:
+            result = command("register", salt=salt, verifier=verifier)
+            if not result.get("ok"):
+                self.server.deny(self.client_address[0])
+                return self.fail(409, result["error"])
+            return self.reply(200, {"ok": True})
+        if not hmac.compare_digest(verifier, account.get("verifier", "0" * 64)) or not account:
+            self.server.deny(self.client_address[0])
+            return self.fail(401, "Incorrect username or password.")
+        name = account["name"]
+        ticket = secrets.token_hex(32)
+        if not command("issue", verifier=verifier, ticket=ticket)["ok"]:
+            return self.fail(503, "Please try signing in again.")
+        self.reply(200, {"ok": True, "name": name, "key": ticket})
+
+
+def account_server(args, world):
+    if not hasattr(hashlib, "scrypt"):
+        raise ValueError("Use a Python build with OpenSSL and hashlib.scrypt to run online games.")
+    assets = {}
+    for name, mime in (("register.html", "text/html"), ("register.js", "text/javascript"),
+                       ("register.css", "text/css"), ("mark.svg", "image/svg+xml"), ("vale.svg", "image/svg+xml")):
+        data = (WEB / name).read_bytes()
+        if name == "register.html":
+            data = data.replace(b"{{title}}", html.escape(world.title).encode())
+        assets["/" + name] = (data, mime + "; charset=utf-8")
+    assets["/"] = assets["/register"] = assets.pop("/register.html")
+    service = Dashboard((args.account_bind, args.account_port), Accounts)
+    service.world = world
+    service.assets = assets
+    service.attempts = {}
+    service.guard = threading.Lock()
+    service.hash_slots = threading.BoundedSemaphore(2)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    return service
 
 
 def main():
@@ -193,6 +293,9 @@ def main():
     parser.add_argument("--panel-bind", default="127.0.0.1", choices=("127.0.0.1", "0.0.0.0"),
                         help="Use 0.0.0.0 only inside a private container with loopback port publishing")
     parser.add_argument("--panel-port", type=int, default=8088)
+    parser.add_argument("--account-port", type=int, default=8089, help="Player registration and sign-in port")
+    parser.add_argument("--account-bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
+                        help="Use 0.0.0.0 only behind private port publishing or a TLS proxy")
     parser.add_argument("--open-browser", action="store_true", help="Open the local dashboard after startup")
     args = parser.parse_args()
     os.umask(0o077)
@@ -208,10 +311,15 @@ def main():
         dashboard.assets = {name: (WEB / name).read_bytes() for name, _ in FILES.values()}
         dashboard.key = admin_key(key_file)
         dashboard.world = World(args)
+        accounts = None
         try:
+            if dashboard.world.accounts:
+                accounts = account_server(args, dashboard.world)
             print(f"RPG Make TS Server ready on {args.bind}:{dashboard.world.port}", flush=True)
             print(f"Dashboard http://127.0.0.1:{dashboard.server_port}/", flush=True)
             print(f"Admin key file {key_file.resolve()}", flush=True)
+            if accounts:
+                print(f"Accounts http://127.0.0.1:{accounts.server_port}/register", flush=True)
             if args.open_browser:
                 import webbrowser
                 if sys.platform == "darwin":
@@ -222,6 +330,9 @@ def main():
                     raise OSError("The world process exited unexpectedly.")
                 dashboard.handle_request()
         finally:
+            if accounts:
+                accounts.shutdown()
+                accounts.server_close()
             dashboard.world.close()
 
 

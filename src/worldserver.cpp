@@ -119,6 +119,11 @@ struct WorldServer::Impl {
     QElapsedTimer clock;
     QMap<quint64, Connection> connections;
     Administration admin;
+    struct Ticket {
+        QString name, keyHash;
+        qint64 expires;
+    };
+    QHash<QByteArray, Ticket> tickets;
     QString directory;
     QHostAddress bind;
     quint16 port = 0;
@@ -318,7 +323,15 @@ struct WorldServer::Impl {
                 return drop(peer, "That character is already connected.");
         peer.name = name;
         peer.path = QString::fromLatin1(wire::digest(name.toCaseFolded().toUtf8()));
-        peer.keyHash = QString::fromLatin1(wire::digest(key.toLatin1()));
+        const auto digest = wire::digest(key.toLatin1());
+        if (project.distribution.online) {
+            const auto entry = tickets.take(digest);
+            if (entry.name != name || entry.expires <= clock.elapsed())
+                return drop(peer, "Please sign in again to join this world.");
+            peer.keyHash = entry.keyHash;
+        } else {
+            peer.keyHash = QString::fromLatin1(digest);
+        }
         QJsonObject record;
         if (!admin.store.read(peer.path, record))
             return drop(peer, "The saved character is unreadable.");
@@ -590,6 +603,7 @@ struct WorldServer::Impl {
             return;
         timer.stop();
         listener.close();
+        tickets.clear();
         const auto members = connections.values();
         for (const auto &peer : members)
             drop(*peer, "The world server stopped.");
@@ -839,6 +853,49 @@ bool WorldServer::storageHealthy() const {
 void WorldServer::stop() {
     impl->pause();
     impl->admin.store.close();
+}
+// Only the private account service can supply password verifiers or issue a game ticket.
+QJsonObject WorldServer::account(const QJsonObject &request) {
+    auto &s = *impl;
+    if (!s.project.distribution.online || !s.listener.isListening())
+        return failure("Account service unavailable.");
+    const auto name = request["name"].toString();
+    if (!validPlayerName(name))
+        return failure("Invalid character name.");
+    const auto path = QString::fromLatin1(wire::digest(name.toCaseFolded().toUtf8()));
+    const auto key = "account-" + path;
+    const auto action = request["action"].toString();
+    QJsonObject account;
+    if (!s.admin.store.read(key, account))
+        return failure("Cannot read account.");
+    if (action == "lookup")
+        return {{"ok", true}, {"account", account}};
+    if (action == "register") {
+        // Reserve legacy character names. Never bind a fresh account to an existing save.
+        QJsonObject character;
+        if (!account.isEmpty() || !s.admin.store.read(path, character) || !character.isEmpty() ||
+            s.admin.bans.contains(name, Qt::CaseInsensitive))
+            return failure("That name is unavailable.");
+        if (!s.admin.store.write(key, {{"name", name},
+                                       {"salt", request["salt"]},
+                                       {"verifier", request["verifier"]},
+                                       {"algorithm", "scrypt-v1"}}))
+            return failure("Cannot save account.");
+        s.admin.log(name + " registered.");
+        return success("Account created.");
+    }
+    if (action == "issue" && !account.isEmpty() && account["name"] == name &&
+        account["verifier"] == request["verifier"]) {
+        const auto now = s.clock.elapsed();
+        s.tickets.removeIf([&](auto entry) { return entry->expires <= now || entry->name == name; });
+        const auto token = request["ticket"].toString();
+        if (token.size() != 64 || s.tickets.size() >= 1024)
+            return failure("Please try again later.");
+        const auto owner = wire::digest("account:" + account["salt"].toString().toLatin1());
+        s.tickets.insert(wire::digest(token.toLatin1()), {name, QString::fromLatin1(owner), now + 30000});
+        return success("Signed in.");
+    }
+    return failure("Sign-in failed.");
 }
 QJsonObject WorldServer::administer(const QJsonObject &request) {
     auto &s = *impl;

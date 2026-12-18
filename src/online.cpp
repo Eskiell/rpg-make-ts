@@ -135,7 +135,8 @@ struct WorldClient::Impl {
                            "host.");
                     return;
                 }
-                auto key = characterKey(options, project.worldId);
+                const auto key =
+                    options.ticket.isEmpty() ? characterKey(options, project.worldId) : options.ticket;
                 if (key.isEmpty()) {
                     finish("Cannot open the local character profile.");
                     return;

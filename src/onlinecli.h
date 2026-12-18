@@ -5,5 +5,5 @@
 
 namespace rpg {
 std::unique_ptr<QCoreApplication> gameApplication(int &argc, char **argv, QCommandLineParser &parser);
-int launchGame(const QCommandLineParser &parser, const QString &path, bool packaged);
+int launchGame(const QCommandLineParser &parser, const QString &path);
 } // namespace rpg

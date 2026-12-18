@@ -102,10 +102,22 @@ struct Script {
 Script scriptTemplate(const QString &name);
 QList<Script> starterScripts();
 
+struct Distribution {
+    bool online = false;
+    QString host = "127.0.0.1";
+    int port = 42770;
+    QString accountUrl = "http://127.0.0.1:8089";
+    QString platform;
+    bool includeServer = false;
+    bool operator==(const Distribution &) const = default;
+};
+bool validServerHost(const QString &host);
+bool validAccountUrl(const QString &url);
+
 struct Project {
     QList<Script> scripts = starterScripts();
     QString worldId;
-    bool multiplayerMenu = false;
+    Distribution distribution;
     QString title = "New Adventure", hero = "Rowan";
     int hp = 50, attack = 12, graphic = 2;
     QList<Item> items = {{"Potion", 25}, {"Elixir", 100}};

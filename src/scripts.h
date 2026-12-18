@@ -52,6 +52,7 @@ class ScriptSession {
     ScriptError setOnlineWorld(const QJsonObject &world);
     ScriptError administer(const QJsonObject &request, QJsonObject &result);
 };
+QJsonObject loginTheme(const Project &project);
 bool validWorldValues(const QJsonObject &values);
 QJsonObject runtimeData(const Project &project);
 ScriptError checkScripts(const QList<Script> &scripts);

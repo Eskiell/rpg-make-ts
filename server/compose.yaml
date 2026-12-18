@@ -27,8 +27,9 @@ services:
       PGPASSWORD: ${RPG_DB_PASSWORD:?Run server/manage.sh up}
     ports:
       - "127.0.0.1:${RPG_PANEL_PORT:-8088}:8088"
+      - "127.0.0.1:${RPG_ACCOUNT_PORT:-8089}:8089"
       - "${RPG_GAME_BIND:-127.0.0.1}:${RPG_GAME_PORT:-42770}:42770"
-    command: ["--bind", "0.0.0.0", "--panel-bind", "0.0.0.0", "--max-players", "${RPG_MAX_PLAYERS:-64}", "--world-dir", "/data"]
+    command: ["--bind", "0.0.0.0", "--panel-bind", "0.0.0.0", "--account-bind", "0.0.0.0", "--max-players", "${RPG_MAX_PLAYERS:-64}", "--world-dir", "/data"]
     volumes:
       - world:/data
     networks: [default, storage]

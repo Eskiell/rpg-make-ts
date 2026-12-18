@@ -196,7 +196,31 @@ Play only trusted projects. QuickJS runs project code inside the application. Ea
 
 Use **Game → Playtest** (F12) or the green triangle. Use the arrow keys or WASD to move. Press Space or Enter to interact, advance dialogue and attack. I opens the inventory. Choose an item with the arrows and press Enter to use it. Escape closes the inventory or ends the session. Function keys on some Macs require Fn.
 
-**File → Save Project** writes an editable `.rpgw` file. The editor and player accept only the `RPG Make TS 1` format with the language set to `typescript`. Earlier project formats cannot be opened. Keep their original files and editor if you need to revisit them. **File → Create Game Folder** creates a fresh folder containing the game snapshot and RPGPlayer. Keep `Game.rpgw` next to the player. Launch RPGPlayer to play. A later export requires a new folder name. For a macOS game with bundled Qt libraries, export from the packaged editor described below.
+**File → Save Project** writes an editable `.rpgw` file. The editor and player accept the `RPG Make TS 1` format with the language set to `typescript`. Keep your original project for future edits.
+
+### Export a game
+
+1. Choose **File → Export Game…** (Cmd+Shift+E on macOS or Ctrl+Shift+E elsewhere). Select an installed client platform. Use the packaged editor for a self-contained macOS player.
+2. Choose **Offline** to start directly in the game. Choose **Online** for a player that signs in to the developer's server. Enter the game hostname or IP, TCP port and account service origin. The address and login mode are fixed for the player.
+3. For a local online test, use `127.0.0.1`, port `42770` and `http://127.0.0.1:8089`. For remote players, configure an HTTPS account origin and an address on a trusted network or VPN. Every player's loopback address points to their own machine. See the [server guide](server/README.md) before sharing.
+4. Optionally include the server and dashboard for an online game. Select a **new** output folder and click **Export Game**. Save the project to retain the export settings. The output path stays local to the editor.
+5. Share the entire `Client/` folder with players. They open RPGPlayer with `Game.rpgw` beside it. **Keep `Server/` private.** It contains the game snapshot, Linux Docker deployment, account service and admin dashboard. A release built by the packaged macOS editor also includes a local macOS launcher. Keys are created at first startup. Server saves and credentials are never copied from a running world.
+
+The player has no hosting controls or command-line overrides for the game mode or server. An online player chooses **Create account** to open the registration site, then signs in inside the game. Each account owns one character. Offline games require no account. Game data and TypeScript are readable in the export. Never store private secrets in your scripts.
+
+### Design the login screen
+
+Use **F11 → LoginScreen** and **Export Game → Online → Preview Login…**. The preview cannot send credentials. Disabling the section restores the built-in form. Projects from 0.16.0 get a default LoginScreen section when upgraded. The former multiplayer menu setting selects Online by default, so check the destination before exporting.
+
+`LoginScreen.create(gameTitle)` runs in a separate TypeScript context before gameplay. It can choose text, accent and panel colors, avatar visibility, panel position or a base64 PNG backdrop. Set `customLayout = true` to position fields and buttons yourself. Each rectangle uses `[x, y, width, height]` on a 768 × 576 canvas. Include `characterName`, `characterPassword`, `nameHint`, `playGame` and `createAccount`. Other labels and avatars are optional. Invalid layouts fall back to the standard form. The client owns the password input, registration URL, request and session ticket. These are unavailable to the layout script.
+
+### Install additional player templates
+
+The editor uses its matching native player and looks for versioned platform templates under `RPG Make TS/Platforms/<platform>` in the operating system's application data directory. On macOS this starts in `~/Library/Application Support`. Only install trusted templates. To bundle additional targets with the macOS editor, build them before running `tools/bundle-macos.sh`. These commands place them in `build-ts/platforms/`.
+
+- **Windows x64** — run `tools/package-windows.ps1` in a Windows x64 Qt MinGW environment or `python3 tools/package-windows.py` on Apple silicon with the prerequisites listed in that file. The cross-build uses pinned MSYS2 packages.
+- **Linux** — run `tools/package-linux.sh arm64` or `tools/package-linux.sh x86_64` with Docker. These players target Debian 13 or compatible systems with glibc 2.39+, X11 or XWayland, fonts and CA certificates.
+- **macOS** — build the editor and bundled player for Apple silicon (ARM64). The editor marks missing templates as unavailable. Local ad hoc signing does not include Apple notarization.
 
 ## Multiplayer worlds
 
@@ -204,13 +228,9 @@ Press **Shift+F12** or choose **Game → Multiplayer…**. Pick a name and an av
 
 In **The Willow Vale**, keep Rowan at the starting point. In the second window move one tile right, face up and press Space to speak with Mira. With another player within three steps, the two travelers light the lanterns and fireflies appear for everyone in Willowbrook. Edit this event in **F11 → Village**.
 
-### Host or join a persistent world
+### Host or join an editor test world
 
-1. Open the same project or game export on every computer. Use **Start server** in one lobby. By default only that computer can connect. To host on a trusted private network, check **Allow trusted LAN connections** first. This listens on all IPv4 interfaces.
-2. Keep the host lobby open. Click **Join world** there to play as the host. On another computer, enter the host's LAN address and port (default TCP 42770) and choose **Join world**. Each player needs a different name of 1–16 letters, digits, underscores or hyphens.
-3. To include a mode selector, enable **Game → Multiplayer Menu in Exported Game** before exporting. RPGPlayer then offers **Single Player** and **Multiplayer** at launch. With the option off, launching it normally starts the offline game.
-
-**Use trusted networks only.** Traffic, including the random character key, travels over plain TCP. This version has no encrypted transport, server identity verification or account recovery. Keep the port off the public Internet. Connect only to hosts you trust.
+In the editor lobby, choose **Start server** on one computer. For a trusted private network, check **Allow trusted LAN connections** first. Leave the lobby open. Choose **Join world** to play. Other editors need the same project and can join the host's LAN address on TCP port `42770`. Use different names. This development mode uses local profile keys. Keep the plain TCP port off the public Internet.
 
 The server runs the project's TypeScript for each player. Clients send key changes and chat. The server resolves movement, collisions, transfers and events, then sends drawing commands to the local renderer. Characters can pass one another. Map chat, name tags and the nearby list follow map transfers. Inventory, switches and ordinary map events belong to each character.
 
@@ -243,18 +263,11 @@ Shared IDs 1–999 hold finite numbers and default to zero. The sample reserves 
 
 [RPG Make TS Server](server/README.md) hosts a world on a Linux VPS or a local computer with a private web dashboard. Use it to watch battles and process metrics, edit connected characters, manage chat and bans, tune rewards, and create or restore world backups. The Docker Compose setup includes PostgreSQL. For a local test after building, run `python3 server/panel.py` and open [the dashboard](http://127.0.0.1:8088/). The terminal prints the location of your admin key.
 
-The following commands use the macOS player from an exported game folder. Run the first in one terminal and the second in another. The server needs no display. Use Ctrl+C to save and stop.
-
-```sh
-./RPGPlayer.app/Contents/MacOS/RPGPlayer --server --bind 127.0.0.1 --port 42770 --world-dir ./world --max-players 64
-./RPGPlayer.app/Contents/MacOS/RPGPlayer --join 127.0.0.1 --port 42770 --name Rowan --avatar 2
-```
-
-Use `--online` to open the lobby or `--play` to skip the mode selector. The editor executable accepts the same modes plus an optional project path. A dedicated server defaults to 64 slots and accepts `--max-players` from 1 to 256. This is a connection limit. Actual capacity depends on scripts, map size, player density and network speed. Each connection uses its own QuickJS session in a single server process.
+For a published online game use the deployment in `Server/`. The account service and the game engine run together. For private development the editor still accepts `--server`, `--online`, `--join` and `--play`. Server capacity defaults to 64 slots and can be configured from 1 to 256. Actual capacity depends on map size, scripts, player density and network speed.
 
 The server writes a checkpoint about every 15 seconds, on disconnect and on shutdown. A character resumes from the last stable map state after an interrupted event or battle. The default adapter saves position, actor stats, gold, steps, items, switches, self switches and JSON-compatible variables. Removed maps and blocked return tiles fall back to the project start. Use one server per world directory.
 
-World saves and local character keys live under `RPG Make TS/Worlds/<worldId>` and `RPG Make TS/Profiles` in the system's application data directory. On macOS this is `~/Library/Application Support`. Each project keeps its world ID across edits and exports. Keep the same host address, port, name and local profile directory when reconnecting. Back up both the world and the players' key files. The server stores only a hash of each key. Use `--world-dir` on the server or `--profile-dir` with `--join` to select other directories.
+Editor test saves and local character keys live under `RPG Make TS/Worlds/<worldId>` and `RPG Make TS/Profiles` in the system's application data directory. On macOS this is `~/Library/Application Support`. Each project keeps its world ID across edits and exports. Keep the same host address, port, name and local profile directory when reconnecting. Back up both the world and the players' key files. The server stores only a hash of each key. Use `--world-dir` on the server or `--profile-dir` with `--join` to select other directories.
 
 ## Build on macOS
 
@@ -279,9 +292,9 @@ tools/bundle-macos.sh build-ts build-ts/dist
 open "build-ts/dist/RPG Make TS.app"
 ```
 
-The script uses macdeployqt and ad hoc code signing. This local build has no Developer ID signature or notarization. Other platforms have not been tested.
+The script uses macdeployqt and ad hoc code signing. This local build has no Developer ID signature or notarization. Verify each exported client on the target OS before distributing it.
 
-The editor accepts an optional project path, `--scripts [project.rpgw]`, `--play [project.rpgw]` and `--export-game <folder> [project.rpgw]`. Omitting the path uses the sample.
+The editor accepts an optional project path, `--scripts [project.rpgw]`, `--play [project.rpgw]` and `--export-game <folder> [project.rpgw]` for the native player folder, or `--export-release <folder> [project.rpgw]` for a complete release using saved export settings. Omitting the path uses the sample.
 
 ## Source layout
 

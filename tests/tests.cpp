@@ -70,14 +70,14 @@ void storage() {
     project.maps[1].set(3, {1, 2}, 4);
     project.maps[1].set(4, {1, 2}, 35);
     project.title = "The Sky — 星";
-    CHECK(!project.multiplayerMenu && !QUuid(project.worldId).isNull());
+    CHECK(!project.distribution.online && !QUuid(project.worldId).isNull());
     const auto fingerprint = projectFingerprint(project);
-    project.multiplayerMenu = true;
+    project.distribution.online = true;
     CHECK(projectFingerprint(project) == fingerprint);
     CHECK(saveProject(project, path, error));
     auto loaded = loadProject(path, error);
     CHECK(loaded && loaded->title == project.title && loaded->scripts == project.scripts);
-    CHECK(loaded->multiplayerMenu && loaded->worldId == project.worldId);
+    CHECK(loaded->distribution.online && loaded->worldId == project.worldId);
     CHECK(projectFingerprint(*loaded) == fingerprint);
     CHECK(loaded->maps == project.maps && loaded->passage == project.passage);
     CHECK(loaded->aboveCharacters == project.aboveCharacters);
@@ -93,7 +93,7 @@ void storage() {
     CHECK(exported && exported->maps == project.maps && exported->scripts == project.scripts);
     CHECK(exported->prefabs.isEmpty());
     CHECK(exported->aboveCharacters == project.aboveCharacters && exported->passage == project.passage);
-    CHECK(exported->multiplayerMenu && exported->worldId == project.worldId);
+    CHECK(exported->distribution.online && exported->worldId == project.worldId);
     CHECK(projectFingerprint(*exported) == fingerprint);
     exported->worldId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     CHECK(projectFingerprint(*exported) != fingerprint);
@@ -110,7 +110,7 @@ void storage() {
     };
     auto legacy = json;
     legacy.remove("worldId");
-    legacy.remove("multiplayerMenu");
+    legacy.remove("distribution");
     legacy.remove("aboveCharacters");
     legacy.remove("prefabs");
     auto legacyMaps = legacy["maps"].toArray();
@@ -143,7 +143,7 @@ void storage() {
     writeProject(legacy);
     auto upgraded = loadProject(path, error);
     CHECK(upgraded && upgraded->passage[32] == Inherit && upgraded->passage[48] == Block);
-    CHECK(!upgraded->multiplayerMenu && !QUuid(upgraded->worldId).isNull());
+    CHECK(!upgraded->distribution.online && !QUuid(upgraded->worldId).isNull());
     const auto copyPath = dir.filePath("copy.rpgw");
     CHECK(QFile::copy(path, copyPath));
     auto copy = loadProject(copyPath, error);
@@ -168,7 +168,7 @@ void storage() {
         writeProject(invalid);
         CHECK(!loadProject(path, error));
     };
-    for (const auto key : {"worldId", "multiplayerMenu"}) {
+    for (const auto key : {"worldId", "distribution"}) {
         auto invalid = json;
         invalid[key] = "invalid";
         rejectProject(invalid);
@@ -1520,10 +1520,13 @@ Main.scene = new class {
 } // namespace
 void onlineTests();
 void onlineGuiTests();
+void loginScreenTest();
+void exportTests();
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     styleEditor();
     try {
+        exportTests();
         drawing();
         storage();
         upperLayers();
@@ -1538,6 +1541,7 @@ int main(int argc, char **argv) {
         gui();
         onlineTests();
         onlineGuiTests();
+        loginScreenTest();
     } catch (const std::exception &e) {
         std::cerr << e.what() << std::endl;
         return 1;

@@ -1,9 +1,41 @@
 #include "project.h"
+#include <QHostAddress>
+#include <QRegularExpression>
+#include <QUrl>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
 
 namespace rpg {
+bool validServerHost(const QString &host) {
+    if (host.isEmpty() || host.size() > 253 || host != host.trimmed() || host.contains('%'))
+        return false;
+    QHostAddress ip;
+    if (ip.setAddress(host))
+        return !ip.isNull() && !ip.isMulticast() && ip != QHostAddress::AnyIPv4 &&
+               ip != QHostAddress::AnyIPv6 && ip != QHostAddress::Broadcast;
+    static const QRegularExpression label(R"(^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\z)");
+    bool hasLetter = false;
+    for (const auto &part : host.split('.')) {
+        if (!label.match(part).hasMatch())
+            return false;
+        for (const auto &c : part)
+            hasLetter |= c.isLetter();
+    }
+    return hasLetter;
+}
+
+bool validAccountUrl(const QString &url) {
+    const QUrl target(url, QUrl::StrictMode);
+    if (!target.isValid() || url != url.trimmed() || url.endsWith('/') || target.hasQuery() ||
+        target.hasFragment() || !target.userInfo().isEmpty() || target.authority().contains('@') ||
+        target.port() == 0 || !validServerHost(target.host()) || !target.path().isEmpty())
+        return false;
+    return target.scheme() == "https" ||
+           (target.scheme() == "http" &&
+            (target.host() == "localhost" || QHostAddress(target.host()).isLoopback()));
+}
+
 Map::Map(QString title, QSize dimensions, int ground) : name(title), size(dimensions) {
     for (int i = 0; i < TileLayerCount; ++i)
         layers[i].fill(i == 0 ? ground : 0, size.width() * size.height());
