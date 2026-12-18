@@ -2,6 +2,20 @@
 
 Run a persistent multiplayer world without a desktop. The C++ server runs each character's TypeScript and owns shared battles and saves. A small Python service hosts the dashboard and sends commands over private process pipes. Only players use the game socket.
 
+## Online game exports
+
+Keep the `Server/` folder from **File → Export Game…** private. The game is already installed. Distribute only the `Client/` folder. The game and account addresses are set by the developer at export time. Export again to change them.
+
+- **macOS test.** For a client configured for loopback, open `Start Server.command` in the exported `Server/` directory if included. Use Python 3.10+ with scrypt support. The launcher opens the dashboard in your browser and reveals `admin.token`. The private JSON world lives in `~/Library/Application Support/RPG Make TS/Server/<worldId>`. Keep the terminal open. Use Control+C to save and stop. Stop any other world using the same ports first.
+- **Linux VPS.** From the exported `Server/` directory, run `./server/manage.sh build` once to build this engine version, then follow step 3 below. The export configures the game port automatically. The default account service port is 8089. HTTPS deployments need a TLS reverse proxy for the player site. The default host bindings are private.
+- **Test the player.** Open RPGPlayer in the matching Client folder. **Create account** opens `/register`. Pick a username of 1–16 letters, decimal digits, underscores or hyphens and a password of 12–128 characters. Return to the game, enter the credentials, choose an avatar and select **Play**. Offline exports start immediately.
+
+### Public account site and private dashboard
+
+The registration page and `POST /api/register` and `POST /api/login` run on their own HTTP listener only for online projects. For remote deployment, use an HTTPS origin such as `https://accounts.example.com` in Export Game. Terminate TLS at your reverse proxy on the VPS and forward that origin to `127.0.0.1:8089` only. Leave the dashboard on `127.0.0.1:8088`. The client allows plain HTTP for loopback testing only. Choose a trusted VPN address or an SSH tunnel for the separate game connection. The engine still uses plain TCP for gameplay.
+
+Each case-insensitive username maps to one character. The server stores a salt and a [scrypt verifier](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) in the same JSON or PostgreSQL world as the saves. Sign-in issues a one-use ticket valid for 30 seconds. Restarting or stopping the world invalidates outstanding tickets. Registration cannot claim an existing legacy save. There is no password reset or migration of old editor profiles. Backups include password verifiers and should be kept private. The application allows two concurrent password computations. Allow memory for around 128 MiB per active computation in addition to the game and database. Configure registration and request limits at the proxy before opening a public site.
+
 ## Start on a Linux VPS
 
 Use a current Docker Engine with Compose v2 (including `up --wait`), OpenSSL, a shell and an SSH account. The first build downloads Debian packages, QuickJS and TypeScript. The source kit builds for the Docker host's architecture. A desktop, Node.js and the editor are unnecessary on the VPS.
@@ -9,10 +23,10 @@ Use a current Docker Engine with Compose v2 (including `up --wait`), OpenSSL, a 
 1. From the full repository, run `python3 tools/package-server.py` to produce the Linux source kit. If you already have the archive, start with the upload. Substitute your SSH destination for `user@vps` throughout.
 
    ```sh
-   scp build-ts/rpg-make-ts-server-0.16.0-linux.tar.gz user@vps:
+   scp build-ts/rpg-make-ts-server-0.17.0-linux.tar.gz user@vps:
    ssh user@vps
-   tar -xzf rpg-make-ts-server-0.16.0-linux.tar.gz
-   cd rpg-make-ts-server-0.16.0
+   tar -xzf rpg-make-ts-server-0.17.0-linux.tar.gz
+   cd rpg-make-ts-server-0.17.0
    ```
 
 2. Choose the game **before first startup**. The default is **The Willow Vale**. To run your own game, export it from RPG Make TS and copy its `Game.rpgw` into `server/project/Game.rpgw`. For example, after uploading the file to your home directory on the VPS, run the following on the VPS.
@@ -40,13 +54,13 @@ Use a current Docker Engine with Compose v2 (including `up --wait`), OpenSSL, a 
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8088:127.0.0.1:8088 -L 127.0.0.1:42770:127.0.0.1:42770 user@vps
    ```
 
-   Open [the dashboard](http://127.0.0.1:8088/) and paste the key. In the editor, open **Game → Multiplayer…** with **Shift+F12**, or choose multiplayer in the exported game. Join `127.0.0.1` on port `42770`. Keep the same address, port, character name and local profile when reconnecting.
+   Open [the dashboard](http://127.0.0.1:8088/) and paste the key. Add `-L 127.0.0.1:8089:127.0.0.1:8089` to the tunnel for an online client configured with local accounts. For the built-in sample without an online export, use the editor's **Game → Multiplayer…** lobby and join `127.0.0.1:42770`.
 
 ### Connecting other players
 
-Both [published Docker ports](https://docs.docker.com/engine/network/port-publishing/) default to the VPS loopback interface. PostgreSQL stays on a private Docker network. **Keep the admin panel and game traffic off the public Internet.** The panel uses HTTP and character keys travel over plain TCP. Use a trusted private VPN or SSH forwarding. Keep the admin key and your shell account private.
+The [published Docker ports](https://docs.docker.com/engine/network/port-publishing/) default to the VPS loopback interface. PostgreSQL stays on a private Docker network. **Keep the admin panel and game traffic off the public Internet.** The panel uses HTTP and character keys travel over plain TCP. Use a trusted private VPN or SSH forwarding. Keep the admin key and your shell account private.
 
-Players with their own authorized forwarding access only need the game tunnel.
+With an HTTPS account site, players using their own authorized SSH forwarding access only need the game tunnel. For loopback account testing, add the account forward above as well.
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:42770:127.0.0.1:42770 player@vps
@@ -58,6 +72,7 @@ For a group using a VPN, set `RPG_GAME_BIND` in `server/.env` to the VPS's priva
 | --- | --- | --- |
 | `RPG_GAME_BIND` | `127.0.0.1` | VPS interface for game connections |
 | `RPG_GAME_PORT` | `42770` | Game port on the VPS |
+| `RPG_ACCOUNT_PORT` | `8089` | Registration and login on VPS loopback |
 | `RPG_PANEL_PORT` | `8088` | Dashboard port on VPS loopback |
 | `RPG_MAX_PLAYERS` | `64` | Connection limit from 1 to 256 |
 
@@ -122,4 +137,4 @@ cmake --install build-server --prefix "$HOME/.local/rpg-make-ts"
 
 The native launcher uses private JSON files by default. Omit `-DRPG_WITH_POSTGRES=ON` to build without libpq. To use an existing PostgreSQL database, set `RPG_DATABASE_URL` to a libpq connection string and supply credentials via the service environment or a [PostgreSQL password file](https://www.postgresql.org/docs/current/libpq-pgpass.html). The game role needs access to its database and permission to create and use `public.rpg_make_ts_records`. Never use the production database for tests.
 
-Append a `Game.rpgw` path to select a project. Run `rpg-server --help` for address, port and capacity settings. Run `RPGMakeTSServer` directly to host just the game without the panel. Use a separate world directory for every game.
+Append a `Game.rpgw` path to select a project. Run `rpg-server --help` for address, port and capacity settings. Run `RPGMakeTSServer` directly only for worlds that use editor profiles. Online releases require the account service in `rpg-server`. Use a separate world directory for every game.

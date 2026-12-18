@@ -58,6 +58,8 @@ int main(int argc, char **argv) {
     if (!project)
         return fail(error);
     const auto directory = options.isSet("world-dir") ? options.value("world-dir") : worldDirectory(*project);
+    if (project->distribution.online && !control)
+        return fail("Launch this online game through rpg-server to enable account registration and login.");
     WorldServer server(*project);
     QObject::connect(&server, &WorldServer::warning,
                      [](const QString &message) { qWarning().noquote() << message; });
@@ -102,12 +104,17 @@ int main(int argc, char **argv) {
             while ((end = buffer.indexOf('\n')) >= 0) {
                 const auto request = QJsonDocument::fromJson(buffer.left(end)).object();
                 buffer.remove(0, end + 1);
-                reply(server.administer(request));
+                reply(request["channel"] == "accounts" ? server.account(request)
+                                                       : server.administer(request));
             }
             if (buffer.size() > 65536)
                 app.quit();
         });
-        reply({{"ok", true}, {"port", server.port()}});
+        reply({{"ok", true},
+               {"port", server.port()},
+               {"accounts", project->distribution.online},
+               {"title", project->title},
+               {"worldId", project->worldId}});
     } else {
         QTextStream(stdout) << "RPG Make TS server ready on " << address.toString() << ':' << server.port()
                             << Qt::endl;

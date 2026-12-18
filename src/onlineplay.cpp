@@ -1,5 +1,8 @@
+#include "dialogs.h"
 #include "online.h"
 #include "play.h"
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QtWidgets>
 
 namespace rpg {
@@ -17,6 +20,23 @@ QPushButton *button(const QString &text, const QString &id) {
     widget->setObjectName(id);
     widget->setAutoDefault(false);
     return widget;
+}
+
+QHBoxLayout *avatarChoices(QButtonGroup *avatars, int selected, QSize size, int pixels) {
+    auto *characters = new QHBoxLayout;
+    for (int i = 1; i <= 3; ++i) {
+        auto *choice = new QToolButton;
+        choice->setObjectName(QString("avatar%1").arg(i));
+        choice->setAccessibleName(QString("Avatar %1").arg(i));
+        choice->setCheckable(true);
+        choice->setIcon(QPixmap::fromImage(sprite(i).scaled(pixels, pixels)));
+        choice->setIconSize({pixels, pixels});
+        choice->setFixedSize(size);
+        avatars->addButton(choice, i);
+        characters->addWidget(choice);
+    }
+    avatars->button(qBound(1, selected, 3))->setChecked(true);
+    return characters;
 }
 
 class OnlineCanvas final : public QWidget {
@@ -255,6 +275,251 @@ class OnlineGame final : public QDialog {
     }
 };
 
+QImage loginImage(const QString &base64) {
+    if (base64.isEmpty() || base64.size() > 6 * 1024 * 1024)
+        return {};
+    QBuffer input;
+    input.setData(QByteArray::fromBase64(base64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors));
+    input.open(QIODevice::ReadOnly);
+    QImageReader png(&input, "png");
+    png.setAutoDetectImageFormat(false);
+    const auto size = png.size();
+    if (size.isEmpty() || size.width() > 4096 || size.height() > 4096)
+        return {};
+    return png.read();
+}
+
+QPixmap loginBackdrop(const Project &project, const QString &base64) {
+    QPixmap result(768, 576);
+    result.fill(QColor("#121c2e"));
+    QPainter painter(&result);
+    const auto image = loginImage(base64);
+    const auto map = project.maps.constFind(project.startMap);
+    if (!image.isNull()) {
+        QRect crop({}, result.size().scaled(image.size(), Qt::KeepAspectRatio));
+        crop.moveCenter(image.rect().center());
+        painter.drawImage(result.rect(), image, crop);
+    } else if (map != project.maps.cend()) {
+        constexpr int scale = 48;
+        const auto size = result.size() / scale;
+        const QPoint origin(
+            qBound(0, project.start.x() - size.width() / 2, qMax(0, map->size.width() - size.width())),
+            qBound(0, project.start.y() - size.height() / 2, qMax(0, map->size.height() - size.height())));
+        painter.translate(-origin * scale);
+        Tiles(project).draw(painter, map.value(), {origin, size}, scale);
+        painter.resetTransform();
+        painter.fillRect(result.rect(), QColor(12, 22, 43, 90));
+    }
+    return result;
+}
+
+class AccountLogin final : public QDialog {
+    QNetworkAccessManager network;
+    const Distribution &destination;
+    QLineEdit *name = new QLineEdit;
+    QLineEdit *password = new QLineEdit;
+    QButtonGroup *avatars = new QButtonGroup(this);
+    QPushButton *play = button({}, "playGame");
+    QLabel *hint = label({}, "nameHint");
+
+    // An optional F11 layout places the actual native controls on a 768 x 576 canvas.
+    // Validate before changing the default form so a missing control cannot lock players out.
+    void customLayout(QFrame *panel, const QJsonObject &boxes) {
+        if (boxes.isEmpty())
+            return;
+        QMap<QString, QRect> positions;
+        for (auto it = boxes.constBegin(); it != boxes.constEnd(); ++it) {
+            const auto value = it.value().toArray();
+            if (value.size() != 4)
+                return;
+            const int x = value[0].toInt(-1), y = value[1].toInt(-1);
+            const int w = value[2].toInt(-1), h = value[3].toInt(-1);
+            if (x < 0 || y < 0 || w < 1 || h < 1 || w > width() - x || h > height() - y)
+                return;
+            positions.insert(it.key(), QRect(x, y, w, h));
+        }
+        for (auto id : {"characterName", "characterPassword", "playGame", "createAccount", "nameHint"}) {
+            const auto area = positions.value(id);
+            if (area.width() < 100 || area.height() < 28)
+                return;
+        }
+        delete layout();
+        delete panel->layout();
+        panel->setFixedSize(size());
+        panel->move(0, 0);
+        panel->setStyleSheet("QFrame#loginPanel {background: transparent;}");
+        for (auto *child : panel->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+            const auto box = positions.value(child->objectName());
+            if (box.isEmpty())
+                child->hide();
+            else {
+                child->setMinimumSize(0, 0);
+                child->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+                child->setGeometry(box);
+            }
+        }
+        name->setPlaceholderText(themeLabel(panel, "nameLabel"));
+        password->setPlaceholderText(themeLabel(panel, "passwordLabel"));
+    }
+    static QString themeLabel(QWidget *parent, const QString &id) {
+        const auto *label = parent->findChild<QLabel *>(id);
+        return label ? label->text() : QString();
+    }
+    void validate() {
+        const auto user = name->text().trimmed();
+        const bool valid = validPlayerName(user);
+        play->setEnabled(valid && !password->text().isEmpty());
+        hint->setText(!valid && !user.isEmpty() ? "Use 1–16 letters, numbers, underscores or hyphens." : "");
+    }
+    void signIn() {
+        if (!play->isEnabled())
+            return;
+        play->setEnabled(false);
+        name->setEnabled(false);
+        password->setEnabled(false);
+        hint->setText("Signing in…");
+        QNetworkRequest request(QUrl(destination.accountUrl + "/api/login"));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        const QJsonObject body{{"name", name->text().trimmed()}, {"password", password->text()}};
+        auto *reply = network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+        QTimer::singleShot(10000, reply, &QNetworkReply::abort);
+        connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+            if (reply->bytesAvailable() > 16384)
+                reply->abort();
+        });
+        connect(reply, &QNetworkReply::finished, this, [this, reply] {
+            reply->deleteLater();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const auto data =
+                reply->isReadable() ? QJsonDocument::fromJson(reply->readAll()).object() : QJsonObject{};
+            const auto user = data["name"].toString();
+            const auto key = data["key"].toString();
+            static const QRegularExpression ticket(R"(^[a-f0-9]{64}\z)");
+            if (reply->error() == QNetworkReply::NoError && status == 200 && data["ok"].toBool() &&
+                validPlayerName(user) && !user.compare(name->text().trimmed(), Qt::CaseInsensitive) &&
+                ticket.match(key).hasMatch()) {
+                password->clear();
+                options.name = user;
+                options.ticket = key;
+                if (avatars->checkedId() != -1)
+                    options.graphic = avatars->checkedId();
+                accept();
+                return;
+            }
+            name->setEnabled(true);
+            password->setEnabled(true);
+            password->setFocus();
+            password->selectAll();
+            validate();
+            auto error = data["error"].toString().simplified().left(100);
+            if (error.isEmpty() || (status >= 300 && status < 400))
+                error = "Could not sign in. Please try again.";
+            hint->setText(error);
+        });
+    }
+
+  public:
+    OnlineOptions options;
+    AccountLogin(QWidget *parent, const Project &project, const QJsonObject &theme)
+        : QDialog(parent), destination(project.distribution) {
+        options.host = destination.host;
+        options.port = destination.port;
+        options.graphic = qBound(1, project.graphic, 3);
+        const auto text = [&theme](const QString &key, const QString &fallback) {
+            const auto value = theme[key].toString().simplified();
+            return value.isEmpty() ? fallback : value;
+        };
+        const auto color = [&theme](const QString &key, const QString &fallback) {
+            const QColor value(theme[key].toString());
+            return value.isValid() ? value : QColor(fallback);
+        };
+        const auto background = color("background", "#1d283c");
+        const auto accent = color("accent", "#74e4c6");
+        const auto contrast = [](const QColor &color) {
+            return qGray(color.rgb()) < 144 ? "#ffffff" : "#121c2e";
+        };
+        setObjectName("publishedGame");
+        setWindowTitle(project.title);
+        setStyleSheet(QString(R"(
+            QFrame#loginPanel { background: %1; border-radius: 14px; }
+            QLabel { color: %2; font-size: 13px; font-weight: bold; }
+            QLabel#gameTitle { font-size: 24px; }
+            QLabel#gameSubtitle, QLabel#nameHint { font-weight: normal; font-size: 12px; }
+            QLineEdit, QToolButton { background: #121c2e; color: #eff5ff; border: 1px solid #4c607e; border-radius: 6px; }
+            QLineEdit { padding: 8px 10px; font-size: 14px; }
+            QLineEdit:focus, QToolButton:focus, QToolButton:hover { border-color: %3; }
+            QToolButton:checked { border: 2px solid %3; background: #34445e; }
+            QPushButton { padding: 10px; border-radius: 6px; font-weight: bold; color: %2; }
+            QPushButton#createAccount { background: transparent; }
+            QPushButton#createAccount:hover, QPushButton#createAccount:focus { text-decoration: underline; }
+            QPushButton#playGame { background: %3; color: %4; font-size: 15px; }
+            QPushButton#playGame:hover { background: %5; }
+            QPushButton#playGame:disabled { background: #34445e; color: #b5c6df; }
+        )")
+                          .arg(background.name(), contrast(background), accent.name(), contrast(accent),
+                               accent.lighter(110).name()));
+        auto *backdrop = new QLabel(this);
+        backdrop->setPixmap(loginBackdrop(project, theme["backgroundImage"].toString()));
+        backdrop->adjustSize();
+        setFixedSize(backdrop->size());
+        auto *layout = new QHBoxLayout(this);
+        layout->setContentsMargins(32, 16, 32, 16);
+        auto *panel = new QFrame;
+        panel->setObjectName("loginPanel");
+        panel->setFixedWidth(352);
+        const auto position = theme["panelPosition"].toString();
+        const auto alignment = position == "left"    ? Qt::AlignLeft
+                               : position == "right" ? Qt::AlignRight
+                                                     : Qt::AlignHCenter;
+        layout->addWidget(panel, 0, Qt::AlignVCenter | alignment);
+        auto *form = new QVBoxLayout(panel);
+        form->setContentsMargins(24, 22, 24, 12);
+        form->setSpacing(7);
+        auto wording = [&](const QString &id, const QString &value) {
+            auto *line = label({}, id);
+            form->addWidget(line);
+            line->ensurePolished();
+            line->setText(line->fontMetrics().elidedText(value, Qt::ElideRight, 304));
+            return line;
+        };
+        wording("gameTitle", text("title", project.title));
+        wording("gameSubtitle", text("subtitle", "Sign in to enter the world."));
+        form->addSpacing(8);
+        name->setObjectName("characterName");
+        name->setMaxLength(16);
+        wording("nameLabel", text("nameLabel", "Username"))->setBuddy(name);
+        form->addWidget(name);
+        password->setObjectName("characterPassword");
+        password->setEchoMode(QLineEdit::Password);
+        wording("passwordLabel", text("passwordLabel", "Password"))->setBuddy(password);
+        form->addWidget(password);
+        if (theme["showAvatars"].toBool(true)) {
+            wording("avatarLabel", text("avatarLabel", "Avatar"));
+            form->addLayout(avatarChoices(avatars, options.graphic, {96, 76}, 64));
+        }
+        hint->setWordWrap(true);
+        hint->setMinimumHeight(30);
+        form->addWidget(hint);
+        play->setText(text("playText", "Play"));
+        play->setDefault(true);
+        form->addWidget(play);
+        auto *create = button(text("registerText", "Create account"), "createAccount");
+        form->addWidget(create);
+        connect(create, &QPushButton::clicked, this, [this] {
+            if (!QDesktopServices::openUrl(QUrl(destination.accountUrl + "/register")))
+                hint->setText("Could not open your browser.");
+        });
+        connect(name, &QLineEdit::textChanged, this, &AccountLogin::validate);
+        connect(password, &QLineEdit::textChanged, this, &AccountLogin::validate);
+        connect(play, &QPushButton::clicked, this, &AccountLogin::signIn);
+        customLayout(panel, theme["layout"].toObject());
+        validate();
+        name->setFocus();
+    }
+};
+
+#ifndef RPG_PLAYER_ONLY
 // A lobby owns every local connection, including the temporary two-player preview.
 class Lobby final : public QDialog {
     const Project &project;
@@ -428,20 +693,7 @@ class Lobby final : public QDialog {
         name->setText(validPlayerName(project.hero) ? project.hero : "Player1");
         name->setMaxLength(16);
         form->addWidget(name, 1, 0);
-        auto *characters = new QHBoxLayout;
-        for (int i = 1; i <= 3; ++i) {
-            auto *choice = new QToolButton;
-            choice->setObjectName(QString("avatar%1").arg(i));
-            choice->setAccessibleName(QString("Avatar %1").arg(i));
-            choice->setCheckable(true);
-            choice->setIcon(QPixmap::fromImage(sprite(i)));
-            choice->setIconSize({32, 32});
-            choice->setFixedSize(46, 43);
-            avatars->addButton(choice, i);
-            characters->addWidget(choice);
-        }
-        avatars->button(qBound(1, project.graphic, 3))->setChecked(true);
-        form->addLayout(characters, 1, 1);
+        form->addLayout(avatarChoices(avatars, project.graphic, {46, 43}, 32), 1, 1);
         form->addWidget(label("Server address", "field"), 2, 0);
         form->addWidget(label("Port", "field"), 2, 1);
         host->setObjectName("onlineHost");
@@ -487,11 +739,42 @@ class Lobby final : public QDialog {
         stop();
     }
 };
+#endif
 } // namespace
 
+#ifndef RPG_PLAYER_ONLY
+void previewLogin(QWidget *parent, const Project &project) {
+    AccountLogin login(parent, project, loginTheme(project));
+    login.setWindowTitle(project.title + " — Login Preview");
+    login.findChild<QFrame *>("loginPanel")->setAttribute(Qt::WA_TransparentForMouseEvents);
+    for (auto *button : login.findChildren<QPushButton *>())
+        button->setEnabled(false);
+    for (auto *field : login.findChildren<QLineEdit *>())
+        field->setReadOnly(true);
+    login.exec();
+}
+
 void multiplayerDialog(QWidget *parent, const Project &project) {
-    Lobby lobby(parent, project);
+    // The editor's private test lobby uses local profiles. Published games require sign-in.
+    Project preview = project;
+    preview.distribution.online = false;
+    Lobby lobby(parent, preview);
     lobby.exec();
+}
+#endif
+
+void playPublishedGame(QWidget *parent, const Project &project) {
+    if (!project.distribution.online) {
+        playtest(parent, project);
+        return;
+    }
+    if (!validAccountUrl(project.distribution.accountUrl)) {
+        QMessageBox::critical(parent, project.title, "Invalid account service address.");
+        return;
+    }
+    AccountLogin login(parent, project, loginTheme(project));
+    if (login.exec() == QDialog::Accepted && !login.options.ticket.isEmpty())
+        playOnline(parent, project, login.options);
 }
 
 void playOnline(QWidget *parent, const Project &project, const OnlineOptions &options) {

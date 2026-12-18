@@ -1,6 +1,7 @@
 #include "editor.h"
 #include "dialogs.h"
 #include "online.h"
+#include "package.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -139,17 +140,11 @@ void Editor::createActions() {
     action(f, "Save Project", "save", QKeySequence::Save, [this] { save(); });
     action(f, "Save Project As…", "", QKeySequence::SaveAs, [this] { save(true); });
     action(f, "Export Map as PNG…", "", {}, [this] { exportImage(); });
-    action(f, "Create Game Folder…", "", {}, [this] {
-        auto path = QFileDialog::getSaveFileName(this, "Choose a new game folder", "My Game");
-        if (path.isEmpty())
-            return;
-        QString error;
-        if (!packageGame(project, path, error))
-            QMessageBox::warning(this, "Create Game Folder", error);
-        else
-            QMessageBox::information(this, "Game Created",
-                                     "Open RPGPlayer in the game folder. Keep Game.rpgw next to the player.");
-    });
+    action(f, "Export Game…", "", QKeySequence("Ctrl+Shift+E"), [this] {
+        auto next = project;
+        if (exportDialog(this, next, file) && next.distribution != project.distribution)
+            commit(next, active, "Export Settings", false);
+    })->setObjectName("exportGame");
     f->addSeparator();
     action(f, "Open Sample Project", "", {}, [this] {
         if (canDiscard())
@@ -267,12 +262,6 @@ void Editor::createActions() {
                           [this] { multiplayerDialog(this, project); });
     if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(online)))
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    onlineMenu = action(game, "Multiplayer Menu in Exported Game", "", {}, [this](bool enabled) {
-        auto next = project;
-        next.multiplayerMenu = enabled;
-        commit(next, active, "Multiplayer Menu", false);
-    });
-    onlineMenu->setCheckable(true);
     action(game, "Change Title…", "", {}, [this] {
         bool ok = false;
         QString name =
@@ -397,7 +386,6 @@ void Editor::switchMap(int id) {
     updateInfo();
 }
 void Editor::refresh(bool rebuild) {
-    onlineMenu->setChecked(project.multiplayerMenu);
     updateTileCounts();
     if (rebuild) {
         setWindowTitle(project.title + "[*] — RPG Make TS");

@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QUuid>
+#include <algorithm>
 
 namespace rpg {
 QImage readFogTexture(QIODevice &input) {
@@ -126,7 +127,18 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
                      {"start", QJsonArray{p.startMap, p.start.x(), p.start.y()}}};
     if (!dataOnly) {
         data.insert("worldId", p.worldId);
-        data.insert("multiplayerMenu", p.multiplayerMenu);
+        const auto &d = p.distribution;
+        // Previously bundled 0.17.0 players require a boolean zip field when loading Game.rpgw.
+        QJsonObject release{{"online", d.online},
+                            {"platform", d.platform},
+                            {"zip", false},
+                            {"includeServer", d.online && d.includeServer}};
+        if (d.online) {
+            release["host"] = d.host;
+            release["port"] = d.port;
+            release["accountUrl"] = d.accountUrl;
+        }
+        data.insert("distribution", release);
     }
     if (!dataOnly && !p.prefabs.isEmpty()) {
         QJsonArray library;
@@ -257,8 +269,22 @@ Project decode(const QJsonObject &o) {
                                               QJsonDocument(o).toJson(QJsonDocument::Compact));
     check(!id.isNull());
     p.worldId = id.toString(QUuid::WithoutBraces);
-    if (o.contains("multiplayerMenu"))
-        p.multiplayerMenu = flag(o["multiplayerMenu"]);
+    if (o.contains("distribution")) {
+        auto &d = p.distribution;
+        const auto settings = o["distribution"].toObject();
+        d.online = flag(settings["online"]);
+        d.platform = settings["platform"].toString();
+        d.includeServer = flag(settings["includeServer"]);
+        check(d.online || !d.includeServer);
+        if (d.online) {
+            d.host = name(settings["host"]);
+            d.port = number(settings["port"], 1, 65535);
+            d.accountUrl = name(settings["accountUrl"]);
+            check(validServerHost(d.host) && validAccountUrl(d.accountUrl));
+        }
+    } else if (o.contains("multiplayerMenu")) {
+        p.distribution.online = flag(o["multiplayerMenu"]);
+    }
     p.hero = name(o["hero"]);
     p.hp = number(o["hp"], 1, 9999);
     p.attack = number(o["attack"], 1, 9999);
@@ -372,6 +398,15 @@ Project decode(const QJsonObject &o) {
                      "045b50f5fd8f1c1e9a878a0c21fadc07c2b3f6bdbc4829190ea6594ba06e453d");
     upgradeTemplates(p.scripts, {"Online", "Interpreter", "Scene_Battle"},
                      "f9d6369cf318f82b74e489fd5f2c96361681980f51205a525ba3519bebe306c0");
+    if (!o.contains("distribution") && std::none_of(p.scripts.begin(), p.scripts.end(), [](const Script &s) {
+            return s.name == "LoginScreen";
+        })) {
+        for (int i = 0; i < p.scripts.size(); ++i)
+            if (p.scripts.at(i).name == "Main") {
+                p.scripts.insert(i, scriptTemplate("LoginScreen"));
+                break;
+            }
+    }
     auto start = list(o["start"]);
     p.startMap = number(start.at(0), 1, 999999);
     p.start = {number(start.at(1), 0, MaxExtent - 1), number(start.at(2), 0, MaxExtent - 1)};

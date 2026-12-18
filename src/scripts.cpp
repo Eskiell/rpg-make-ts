@@ -168,7 +168,7 @@ class Compiler : public Engine {
 };
 
 Compiler &compiler() {
-    static Compiler instance;
+    static thread_local Compiler instance;
     return instance;
 }
 
@@ -540,6 +540,29 @@ QStringList DefinitionIndex::completions(int section, int position) const {
     for (auto name : result["names"].toArray())
         names.append(name.toString());
     return names;
+}
+
+QJsonObject loginTheme(const Project &project) {
+    // Evaluate only the layout script, in its own VM, before starting any map or accepting input.
+    for (int index = 0; index < project.scripts.size(); ++index) {
+        const auto &section = project.scripts[index];
+        if (section.name != "LoginScreen" || !section.enabled)
+            continue;
+        const auto js = compiler().compile(section.source, index);
+        if (!js.contains("code"))
+            return {};
+        Engine vm(32);
+        vm.limit(500);
+        Value global(vm.ctx, JS_GetGlobalObject(vm.ctx));
+        JS_SetPropertyStr(vm.ctx, global, "game", vm.json({{"title", project.title}}));
+        if (JS_IsException(vm.eval(js["code"].toString().toUtf8(), "LoginScreen.js")))
+            return {};
+        const auto result = vm.eval("JSON.stringify(LoginScreen.create(game.title))", "layout");
+        if (JS_IsException(result) || !JS_IsString(result))
+            return {};
+        return QJsonDocument::fromJson(result.text().toUtf8()).object();
+    }
+    return {};
 }
 
 ScriptError checkScripts(const QList<Script> &scripts) {

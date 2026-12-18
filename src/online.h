@@ -13,11 +13,17 @@ struct OnlineOptions {
     int graphic = 1;
     // Optional directory override for local character keys.
     QString profileDir;
+    // Single-use ticket returned by the account service for online releases.
+    QString ticket;
 };
 
-QString worldDirectory(const Project &project);
 QString projectFingerprint(const Project &project);
 bool validPlayerName(const QString &name);
+
+#ifndef RPG_PLAYER_ONLY
+QString worldDirectory(const Project &project);
+void multiplayerDialog(QWidget *parent, const Project &project);
+void previewLogin(QWidget *parent, const Project &project);
 
 class WorldServer final : public QObject {
     Q_OBJECT
@@ -31,6 +37,7 @@ class WorldServer final : public QObject {
                 int maxPlayers = DefaultPlayerLimit, const QString &database = {});
     // Local control channel only. Never dispatched from a game connection.
     QJsonObject administer(const QJsonObject &request);
+    QJsonObject account(const QJsonObject &request);
     quint16 port() const;
     int playerCount() const;
     bool storageHealthy() const;
@@ -39,6 +46,7 @@ class WorldServer final : public QObject {
     void populationChanged(int count);
     void warning(const QString &message);
 };
+#endif
 
 class WorldClient final : public QObject {
     Q_OBJECT
@@ -60,6 +68,6 @@ class WorldClient final : public QObject {
     void ended(const QString &reason);
 };
 
-void multiplayerDialog(QWidget *parent, const Project &project);
+void playPublishedGame(QWidget *parent, const Project &project);
 void playOnline(QWidget *parent, const Project &project, const OnlineOptions &options);
 } // namespace rpg

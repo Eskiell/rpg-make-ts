@@ -1,13 +1,11 @@
 #include "onlinecli.h"
 #include "dialogs.h"
 #include "online.h"
+#include "package.h"
 #include <QApplication>
-#include <QLabel>
 #include <QMessageBox>
-#include <QPushButton>
 #include <QTextStream>
 #include <QTimer>
-#include <QVBoxLayout>
 #include <csignal>
 
 namespace rpg {
@@ -57,37 +55,6 @@ int serve(const QCommandLineParser &parser, const Project &project, quint16 port
     return result;
 }
 
-void chooseMode(const Project &project) {
-    constexpr int Multiplayer = QDialog::Accepted + 1;
-    QDialog dialog;
-    dialog.setWindowTitle(project.title);
-    auto *layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(24, 22, 24, 22);
-    layout->setSpacing(10);
-    auto *title = new QLabel(&dialog);
-    title->setTextFormat(Qt::PlainText);
-    auto font = title->font();
-    font.setBold(true);
-    font.setPointSize(18);
-    title->setFont(font);
-    title->setText(title->fontMetrics().elidedText(project.title, Qt::ElideRight, 330));
-    title->setAlignment(Qt::AlignCenter);
-    layout->addWidget(title);
-    layout->addSpacing(8);
-    auto *single = new QPushButton("Single Player", &dialog);
-    auto *multi = new QPushButton("Multiplayer", &dialog);
-    single->setDefault(true);
-    layout->addWidget(single);
-    layout->addWidget(multi);
-    dialog.setMinimumWidth(300);
-    QObject::connect(single, &QPushButton::clicked, &dialog, &QDialog::accept);
-    QObject::connect(multi, &QPushButton::clicked, &dialog, [&dialog] { dialog.done(Multiplayer); });
-    const auto choice = dialog.exec();
-    if (choice == QDialog::Accepted)
-        playtest(nullptr, project);
-    else if (choice == Multiplayer)
-        multiplayerDialog(nullptr, project);
-}
 } // namespace
 
 std::unique_ptr<QCoreApplication> gameApplication(int &argc, char **argv, QCommandLineParser &parser) {
@@ -123,7 +90,8 @@ std::unique_ptr<QCoreApplication> gameApplication(int &argc, char **argv, QComma
     const auto options = parser.optionNames();
     const bool server = parser.isSet("server"), join = parser.isSet("join");
     const int modes = server + join + parser.isSet("online") + parser.isSet("play") +
-                      options.contains("export-game") + options.contains("scripts");
+                      options.contains("export-game") + options.contains("export-release") +
+                      options.contains("scripts");
     if (modes > 1)
         fail("Choose only one launch mode.");
     else if (!server && (parser.isSet("bind") || parser.isSet("world-dir") || parser.isSet("max-players")))
@@ -139,10 +107,9 @@ std::unique_ptr<QCoreApplication> gameApplication(int &argc, char **argv, QComma
     return {};
 }
 
-int launchGame(const QCommandLineParser &parser, const QString &path, bool packaged) {
-    const bool server = parser.isSet("server"), exporting = !packaged && parser.isSet("export-game");
-    if (packaged && !parser.positionalArguments().isEmpty())
-        return fail("The packaged player always loads Game.rpgw.");
+int launchGame(const QCommandLineParser &parser, const QString &path) {
+    const bool server = parser.isSet("server"),
+               exporting = parser.isSet("export-game") || parser.isSet("export-release");
     bool ok;
     const int port = parser.value("port").toInt(&ok);
     if (!ok || port < (server ? 0 : 1) || port > 65535)
@@ -152,13 +119,15 @@ int launchGame(const QCommandLineParser &parser, const QString &path, bool packa
     if (!project) {
         if (server || exporting)
             return fail(error);
-        QMessageBox::critical(nullptr, packaged ? "Game.rpgw" : "Play", error);
+        QMessageBox::critical(nullptr, "Play", error);
         return 1;
     }
-    if (packaged)
-        QCoreApplication::setApplicationName(project->title);
+    if (server && project->distribution.online)
+        return fail("Online exports require the RPG Make TS Server account service. Use rpg-server.");
     if (server)
         return serve(parser, *project, port);
+    if (parser.isSet("export-release"))
+        return exportRelease(*project, parser.value("export-release"), error) ? 0 : fail(error);
     if (exporting)
         return packageGame(*project, parser.value("export-game"), error) ? 0 : fail(error);
     if (parser.isSet("join")) {
@@ -179,8 +148,6 @@ int launchGame(const QCommandLineParser &parser, const QString &path, bool packa
         playOnline(nullptr, *project, options);
     } else if (parser.isSet("online"))
         multiplayerDialog(nullptr, *project);
-    else if (packaged && project->multiplayerMenu && !parser.isSet("play"))
-        chooseMode(*project);
     else
         playtest(nullptr, *project);
     return 0;

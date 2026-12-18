@@ -7,6 +7,7 @@ int main(int argc, char **argv) {
     parser.setApplicationDescription("Create and play tile-based RPGs.");
     parser.addOption({"scripts", "Open the project's TypeScript editor on startup."});
     parser.addOption({"export-game", "Write a new game folder with the player and project.", "folder"});
+    parser.addOption({"export-release", "Package a release using the project's export settings.", "folder"});
     parser.addPositionalArgument("project", "Optional RPG Make TS project.", "[project.rpgw]");
     auto app = rpg::gameApplication(argc, argv, parser);
     if (!app)
@@ -17,8 +18,8 @@ int main(int argc, char **argv) {
         rpg::styleEditor();
     const auto path = parser.positionalArguments().value(0);
     if (parser.isSet("server") || parser.isSet("play") || parser.isSet("online") || parser.isSet("join") ||
-        parser.isSet("export-game"))
-        return rpg::launchGame(parser, path, false);
+        parser.isSet("export-game") || parser.isSet("export-release"))
+        return rpg::launchGame(parser, path);
     rpg::Editor editor;
     if (!path.isEmpty())
         editor.open(path);

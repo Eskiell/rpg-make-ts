@@ -21,7 +21,8 @@ QList<Script> starterScripts() {
     static const auto scripts = [] {
         auto example = scriptTemplate("Regeneration");
         example.enabled = false;
-        QList<Script> result{scriptTemplate("Behaviour"), example, scriptTemplate("Online")};
+        QList<Script> result{scriptTemplate("Behaviour"), example, scriptTemplate("Online"),
+                             scriptTemplate("LoginScreen")};
         for (auto name :
              {"Game_Party",     "Game_Battler",   "Game_Actor",     "Game_Enemy",  "Game_Switches",
               "Game_Variables", "Game_Character", "Game_Player",    "Game_Map",    "Game_Event",
