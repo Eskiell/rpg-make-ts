@@ -7,6 +7,19 @@
 #include <cmath>
 
 namespace rpg {
+bool TouchSettings::valid() const {
+    static const QRegularExpression key(R"(^(?:space|return|enter|esc|[a-z0-9])\z)");
+    return size >= 75 && size <= 135 && opacity >= 25 && opacity <= 100 && inset >= 0 && inset <= 48 &&
+           key.match(action).hasMatch() && key.match(cancel).hasMatch() && key.match(menu).hasMatch() &&
+           action != cancel && action != menu && cancel != menu;
+}
+
+bool validAppId(const QString &id) {
+    // Use the common subset of Android application IDs and iOS bundle identifiers.
+    static const QRegularExpression pattern(R"(^[a-zA-Z][a-zA-Z0-9]*(?:\.[a-zA-Z][a-zA-Z0-9]*)+\z)");
+    return id.size() <= 150 && pattern.match(id).hasMatch();
+}
+
 bool validServerHost(const QString &host) {
     if (host.isEmpty() || host.size() > 253 || host != host.trimmed() || host.contains('%'))
         return false;

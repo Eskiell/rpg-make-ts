@@ -204,13 +204,34 @@ Use **Game → Playtest** (F12) or the green triangle. Use the arrow keys or WAS
 2. Choose **Offline** to start directly in the game. Choose **Online** for a player that signs in to the developer's server. Enter the game hostname or IP, TCP port and account service origin. The address and login mode are fixed for the player.
 3. For a local online test, use `127.0.0.1`, port `42770` and `http://127.0.0.1:8089`. For remote players, configure an HTTPS account origin and an address on a trusted network or VPN. Every player's loopback address points to their own machine. See the [server guide](server/README.md) before sharing.
 4. Optionally include the server and dashboard for an online game. Select a **new** output folder and click **Export Game**. Save the project to retain the export settings. The output path stays local to the editor.
-5. Share the entire `Client/` folder with players. They open RPGPlayer with `Game.rpgw` beside it. **Keep `Server/` private.** It contains the game snapshot, Linux Docker deployment, account service and admin dashboard. A release built by the packaged macOS editor also includes a local macOS launcher. Keys are created at first startup. Server saves and credentials are never copied from a running world.
+5. For desktop, share the entire `Client/` folder. Players open RPGPlayer with `Game.rpgw` beside it. For [mobile](#export-for-iphone-ipad-and-android), distribute the signed app. **Keep `Server/` private.** It contains the game snapshot, Linux Docker deployment, account service and admin dashboard. A release built by the packaged macOS editor also includes a local macOS launcher. Keys are created at first startup. Server saves and credentials are never copied from a running world.
 
 The player has no hosting controls or command-line overrides for the game mode or server. An online player chooses **Create account** to open the registration site, then signs in inside the game. Each account owns one character. Offline games require no account. Game data and TypeScript are readable in the export. Never store private secrets in your scripts.
+
+### Export for iPhone, iPad and Android
+
+Choose **iOS** or **Android** in **File → Export Game…**. Set a unique, stable app ID such as `com.example.willow`. Both targets support offline games and online games with an optional private server. Use a reachable host and HTTPS account service for real devices. The device's loopback address points to the device itself.
+
+The export creates a buildable project in `Client/`. The editor compiles TypeScript sections and event scripts into `Scripts.json` with line mappings. The app embeds this file, `Game.rpgw` and the QuickJS runtime. Edit scripts with F11, then export again to update the app. Replace `Client/Icon.png` with an opaque 1024 × 1024 PNG to change its icon.
+
+On macOS, install the [mobile build tools](mobile/README.md) and select a build action after exporting. You can also run `Client/Build.command` or follow the manual build steps in `Client/README.md`.
+
+- **Create Xcode Project** generates `Client/build-ios/RPGPlayer.xcodeproj` for iPhone and iPad. Select your signing team in Xcode, then run on a device or archive for distribution.
+- **Build Debug APK** creates an ARM64 test app and reveals it in Finder. Online builds need OpenSSL 3 for Android. Build and sign a release APK or app bundle separately for distribution.
+
+### Configure touch controls
+
+Open **Game → Touch Controls…** or use **Touch Controls…** in a mobile export. Choose a joystick or four-way D-pad, select its side, and adjust scale, opacity and edge inset. The preview uses your starting map. Choose **Playtest…** to try the controls with a mouse or touchscreen. Apply and save the project to retain settings. Changes made inside Export Game are applied to the project when the export succeeds.
+
+Movement sends arrow keys. The three buttons send Space (A), Escape (B) and I (bag) by default. Each can send a different key to your TypeScript `Input` code. The controls accept movement and actions at the same time. Desktop exports keep their keyboard controls. Online players can open **Chat** for messages, nearby players and **Leave**.
+
+The starter scripts accept an optional final mobile hint in `Graphics.text` and `Window_Base.drawText`. The player resolves `{confirm}`, `{cancel}` and `{menu}` using the current button assignments and the starter input aliases. Existing projects keep their scripts.
 
 ### Design the login screen
 
 Use **F11 → LoginScreen** and **Export Game → Online → Preview Login…**. The preview cannot send credentials. Disabling the section restores the built-in form. Projects from 0.16.0 get a default LoginScreen section when upgraded. The former multiplayer menu setting selects Online by default, so check the destination before exporting.
+
+Mobile uses the script's text, colors, background, panel alignment and avatar visibility in a responsive two-column form. Fixed layout coordinates apply only on desktop. Select a mobile target before previewing to check its layout.
 
 `LoginScreen.create(gameTitle)` runs in a separate TypeScript context before gameplay. It can choose text, accent and panel colors, avatar visibility, panel position or a base64 PNG backdrop. Set `customLayout = true` to position fields and buttons yourself. Each rectangle uses `[x, y, width, height]` on a 768 × 576 canvas. Include `characterName`, `characterPassword`, `nameHint`, `playGame` and `createAccount`. Other labels and avatars are optional. Invalid layouts fall back to the standard form. The client owns the password input, registration URL, request and session ticket. These are unavailable to the layout script.
 

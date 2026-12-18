@@ -1,5 +1,6 @@
 #include "scripts.h"
 #include <QCache>
+#include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDebug>
 #include <QDir>
@@ -8,10 +9,12 @@
 #include <QRegularExpression>
 #include <quickjs.h>
 
+#ifndef RPG_MOBILE_BUILD
 static void initializeCompiler() {
     Q_INIT_RESOURCE(compiler);
     Q_INIT_RESOURCE(runtime);
 }
+#endif
 
 namespace rpg {
 bool validWorldValues(const QJsonObject &values) {
@@ -80,7 +83,12 @@ class Engine {
     JSContext *ctx;
     explicit Engine(int megabytes) {
         JS_SetMemoryLimit(rt, size_t(megabytes) * 1024 * 1024);
+        // Android's Qt main thread can have a 1 MiB stack. Leave space for Qt and native frames.
+#ifdef RPG_MOBILE_BUILD
+        JS_SetMaxStackSize(rt, 512 * 1024);
+#else
         JS_SetMaxStackSize(rt, 2 * 1024 * 1024);
+#endif
         JS_SetInterruptHandler(
             rt,
             [](JSRuntime *, void *user) -> int { return static_cast<Engine *>(user)->deadline.hasExpired(); },
@@ -110,6 +118,11 @@ class Engine {
     }
 };
 
+QString scriptId(const QString &source) {
+    return QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+#ifndef RPG_MOBILE_BUILD
 // Only the compiler sees TypeScript's standard library and language service.
 // Keeping this context alive lets it reuse unchanged source files across F11 edits.
 class Compiler : public Engine {
@@ -171,6 +184,24 @@ Compiler &compiler() {
     static thread_local Compiler instance;
     return instance;
 }
+#endif
+
+QJsonObject executableScript(const QString &text, int index) {
+#ifdef RPG_MOBILE_BUILD
+    Q_UNUSED(index);
+    static const auto compiled = [] {
+        QFile file(":/Scripts.json");
+        return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object()
+                                              : QJsonObject{};
+    }();
+    const auto script = compiled.value(scriptId(text)).toObject();
+    if (script.isEmpty())
+        return {{"error", "Missing compiled script. Export this game again."}};
+    return script;
+#else
+    return compiler().compile(text, index);
+#endif
+}
 
 struct Source {
     int section;
@@ -201,6 +232,7 @@ template <class F> ScriptError eachEvent(const Project &p, F visit) {
     }
     return {};
 }
+#ifndef RPG_MOBILE_BUILD
 ScriptError check(const QList<Script> &scripts, const QList<Script> &events) {
     QJsonArray sources;
     for (auto &s : scripts)
@@ -216,6 +248,7 @@ ScriptError check(const QList<Script> &scripts, const QList<Script> &events) {
         origin = {-1, events.value(index - scripts.size()).name, {}};
     return origin.error(result["error"].toString(), result["line"].toInt(1));
 }
+#endif
 } // namespace
 
 QString ScriptError::describe(const QList<Script> &scripts) const {
@@ -253,7 +286,7 @@ struct ScriptSession::Impl : Engine {
     ScriptError load(const QString &text, int index, QString origin = {}) {
         if (text.trimmed().isEmpty())
             return {};
-        auto output = compiler().compile(text, index);
+        auto output = executableScript(text, index);
         Source source{index, origin, output["lines"].toArray()};
         if (!output.contains("code"))
             return source.error(output["error"].toString("TypeScript compilation failed."),
@@ -517,6 +550,7 @@ ScriptError ScriptSession::onlineState(QJsonObject &out, bool save) {
     return {};
 }
 
+#ifndef RPG_MOBILE_BUILD
 void DefinitionIndex::build(const QList<Script> &scripts) {
     sources = {};
     for (auto &script : scripts)
@@ -542,13 +576,37 @@ QStringList DefinitionIndex::completions(int section, int position) const {
     return names;
 }
 
+ScriptError compileMobileScripts(const Project &project, QJsonObject &output) {
+    output = {};
+    auto add = [&](const QString &text, int index, const QString &origin) -> ScriptError {
+        const auto id = scriptId(text);
+        if (output.contains(id))
+            return {};
+        const auto result = compiler().compile(text, index);
+        if (!result.contains("code"))
+            return Source{index, origin, {}}.error(result["error"].toString("Cannot compile script."),
+                                                   result["line"].toInt(1));
+        output.insert(id, result);
+        return {};
+    };
+    for (int i = 0; i < project.scripts.size(); ++i) {
+        const auto &script = project.scripts.at(i);
+        if (script.enabled)
+            if (auto error = add(script.source, i, {}))
+                return error;
+    }
+    return eachEvent(project,
+                     [&](const QString &label, const QString &text) { return add(text, -1, label); });
+}
+#endif
+
 QJsonObject loginTheme(const Project &project) {
     // Evaluate only the layout script, in its own VM, before starting any map or accepting input.
     for (int index = 0; index < project.scripts.size(); ++index) {
         const auto &section = project.scripts[index];
         if (section.name != "LoginScreen" || !section.enabled)
             continue;
-        const auto js = compiler().compile(section.source, index);
+        const auto js = executableScript(section.source, index);
         if (!js.contains("code"))
             return {};
         Engine vm(32);
@@ -565,6 +623,7 @@ QJsonObject loginTheme(const Project &project) {
     return {};
 }
 
+#ifndef RPG_MOBILE_BUILD
 ScriptError checkScripts(const QList<Script> &scripts) {
     return check(scripts, {});
 }
@@ -579,4 +638,5 @@ ScriptError checkProjectScripts(const Project &p) {
     });
     return check(p.scripts, events);
 }
+#endif
 } // namespace rpg

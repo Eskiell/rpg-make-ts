@@ -67,7 +67,7 @@ if(RPG_SERVER_ONLY)
 endif()
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
-target_sources(rpg_core PRIVATE src/tiles.cpp src/art.cpp src/play.cpp src/effects.cpp)
+target_sources(rpg_core PRIVATE src/tiles.cpp src/art.cpp src/play.cpp src/effects.cpp src/touch.cpp)
 target_link_libraries(rpg_core PUBLIC Qt6::Widgets)
 add_executable(RPGPlayer MACOSX_BUNDLE WIN32 src/player.cpp src/onlineplay.cpp)
 target_compile_definitions(RPGPlayer PRIVATE RPG_PLAYER_ONLY)
@@ -78,7 +78,7 @@ set_target_properties(RPGPlayer PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "RPG Player
 set(desktop_apps RPGPlayer)
 if(NOT RPG_PLAYER_ONLY)
     # Only the editor carries the dedicated server source kit and the developer lobby.
-    add_library(rpg_editor STATIC src/scripteditor.cpp src/package.cpp src/exportdialog.cpp
+    add_library(rpg_editor STATIC src/scripteditor.cpp src/package.cpp src/exportdialog.cpp src/touchdialog.cpp
         src/editor.cpp src/canvas.cpp src/layerbar.cpp src/prefabs.cpp src/dialogs.cpp src/icons.cpp
         src/effectseditor.cpp src/onlineplay.cpp src/onlinecli.cpp)
     target_link_libraries(rpg_editor PUBLIC rpg_core)
@@ -90,6 +90,15 @@ if(NOT RPG_PLAYER_ONLY)
     file(STRINGS cmake/ServerFiles.txt server_files)
     qt_add_resources(rpg_editor server_kit PREFIX "/server-kit" BASE "${CMAKE_CURRENT_SOURCE_DIR}"
         FILES ${server_files} ${game_scripts})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS cmake/MobileFiles.txt)
+    file(STRINGS cmake/MobileFiles.txt mobile_files)
+    qt_add_resources(rpg_editor mobile_player PREFIX "/mobile-kit" BASE "${CMAKE_CURRENT_SOURCE_DIR}"
+        FILES ${mobile_files} ${game_scripts})
+    qt_add_resources(rpg_editor mobile_project PREFIX "/mobile-kit" BASE "${CMAKE_CURRENT_SOURCE_DIR}/mobile"
+        FILES mobile/CMakeLists.txt mobile/README.md mobile/Build.command mobile/AppIcon.json
+              mobile/AndroidManifest.xml.in mobile/Info.plist.in)
+    qt_add_resources(rpg_editor mobile_vendor PREFIX "/mobile-kit/vendor" BASE "${CMAKE_CURRENT_BINARY_DIR}/downloads"
+        FILES "${CMAKE_CURRENT_BINARY_DIR}/downloads/quickjs.tar.xz")
     add_executable(RPGMakeTS MACOSX_BUNDLE WIN32 src/main.cpp)
     target_link_libraries(RPGMakeTS PRIVATE rpg_editor)
     set_target_properties(RPGMakeTS PROPERTIES OUTPUT_NAME "RPG Make TS"
@@ -99,7 +108,8 @@ if(NOT RPG_PLAYER_ONLY)
     list(APPEND desktop_apps RPGMakeTS)
     if(BUILD_TESTING)
         find_package(Qt6 REQUIRED COMPONENTS Test)
-        add_executable(rpg_tests tests/tests.cpp tests/online.cpp tests/onlinegui.cpp tests/login.cpp tests/export.cpp)
+        add_executable(rpg_tests tests/tests.cpp tests/online.cpp tests/onlinegui.cpp tests/login.cpp
+            tests/export.cpp tests/touch.cpp)
         set_target_properties(rpg_tests PROPERTIES AUTOMOC ON)
         target_link_libraries(rpg_tests PRIVATE rpg_editor Qt6::Test)
         add_dependencies(rpg_tests RPGPlayer)

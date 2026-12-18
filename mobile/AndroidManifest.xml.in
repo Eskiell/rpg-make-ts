@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="@RPG_APP_ID@"
+    android:versionName="-- %%INSERT_VERSION_NAME%% --"
+    android:versionCode="-- %%INSERT_VERSION_CODE%% --">
+    @permissions@
+    <!-- %%INSERT_FEATURES -->
+    <application
+        android:name="org.qtproject.qt.android.bindings.QtApplication"
+        android:label="@string/game_title"
+        android:icon="@drawable/game_icon"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true">
+        <activity
+            android:name="org.qtproject.qt.android.bindings.QtActivity"
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustResize"
+            android:launchMode="singleTop"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|keyboard|keyboardHidden|layoutDirection|locale|fontScale|navigation|mcc|mnc">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="-- %%INSERT_APP_LIB_NAME%% --"/>
+            <meta-data android:name="android.app.arguments" android:value="-- %%INSERT_APP_ARGUMENTS%% --"/>
+        </activity>
+    </application>
+</manifest>

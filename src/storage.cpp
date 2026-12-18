@@ -133,6 +133,12 @@ QJsonObject encode(const Project &p, bool dataOnly = false) {
                             {"platform", d.platform},
                             {"zip", false},
                             {"includeServer", d.online && d.includeServer}};
+        if (!d.appId.isEmpty())
+            release["appId"] = d.appId;
+        const auto &t = d.touch;
+        release["touch"] = QJsonObject{{"leftHanded", t.leftHanded}, {"dpad", t.dpad},   {"size", t.size},
+                                       {"opacity", t.opacity},       {"inset", t.inset}, {"action", t.action},
+                                       {"cancel", t.cancel},         {"menu", t.menu}};
         if (d.online) {
             release["host"] = d.host;
             release["port"] = d.port;
@@ -274,6 +280,23 @@ Project decode(const QJsonObject &o) {
         const auto settings = o["distribution"].toObject();
         d.online = flag(settings["online"]);
         d.platform = settings["platform"].toString();
+        if (settings.contains("appId")) {
+            d.appId = name(settings["appId"]);
+            check(validAppId(d.appId));
+        }
+        if (settings.contains("touch")) {
+            const auto input = settings["touch"].toObject();
+            auto &t = d.touch;
+            t.leftHanded = flag(input["leftHanded"]);
+            t.dpad = flag(input["dpad"]);
+            t.size = number(input["size"], 75, 135);
+            t.opacity = number(input["opacity"], 25, 100);
+            t.inset = number(input["inset"], 0, 48);
+            t.action = name(input["action"]);
+            t.cancel = name(input["cancel"]);
+            t.menu = name(input["menu"]);
+            check(t.valid());
+        }
         d.includeServer = flag(settings["includeServer"]);
         check(d.online || !d.includeServer);
         if (d.online) {

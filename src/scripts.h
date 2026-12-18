@@ -58,6 +58,7 @@ QJsonObject runtimeData(const Project &project);
 ScriptError checkScripts(const QList<Script> &scripts);
 ScriptError checkEventScript(const QList<Script> &scripts, const QString &source);
 ScriptError checkProjectScripts(const Project &project);
+ScriptError compileMobileScripts(const Project &project, QJsonObject &output);
 QPlainTextEdit *tsEdit(QWidget *parent);
 void editScripts(QWidget *parent, const Project &project, const std::function<void(QList<Script>)> &apply);
 } // namespace rpg

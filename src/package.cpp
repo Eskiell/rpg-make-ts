@@ -1,10 +1,12 @@
 #include "package.h"
+#include "art.h"
 #include "scripts.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTemporaryDir>
@@ -89,6 +91,70 @@ fs::path native(const QString &path) {
 #endif
 }
 
+bool writeFile(const QString &path, const QByteArray &data, bool executable = false) {
+    QFile output(path);
+    if (!output.open(QFile::WriteOnly | QFile::NewOnly) || output.write(data) != data.size() ||
+        !output.flush())
+        return false;
+    if (executable &&
+        !output.setPermissions(output.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther))
+        return false;
+    return true;
+}
+
+bool copyMobileProject(const Project &game, const QDir &folder, QString &error) {
+    // Transpile once in the editor. Keep the phone's stack and memory free for gameplay.
+    QJsonObject scripts;
+    if (const auto issue = compileMobileScripts(game, scripts))
+        return fail(error, issue.describe(game.scripts));
+    if (!writeFile(folder.filePath("Scripts.json"), QJsonDocument(scripts).toJson(QJsonDocument::Compact)))
+        return fail(error, "Cannot export compiled game scripts.");
+
+    // Only ship the player sources and verified runtime bundled at build time.
+    const QDir base(":/mobile-kit");
+    QDirIterator files(base.path(), QDir::Files, QDirIterator::Subdirectories);
+    while (files.hasNext()) {
+        const auto file = files.next();
+        const auto name = base.relativeFilePath(file);
+        QFile input(file);
+        if (!folder.mkpath(QFileInfo(name).path()) || !input.open(QFile::ReadOnly) ||
+            !writeFile(folder.filePath(name), input.readAll(), name == "Build.command"))
+            return fail(error, "Cannot export mobile project file " + name);
+    }
+    if (!folder.exists("CMakeLists.txt") || !folder.exists("src/player.cpp") ||
+        !folder.exists("vendor/quickjs.tar.xz"))
+        return fail(error, "The mobile player kit is incomplete.");
+
+    // Bracket arguments keep CMake expressions in the title literal.
+    auto displayName = game.title.simplified().left(100);
+    displayName.remove(QRegularExpression(R"([\x00-\x1f\x{fffe}\x{ffff}])"));
+    const auto title = displayName.isEmpty() ? QByteArray("RPG Game") : displayName.toUtf8();
+    QByteArray delimiter;
+    while (title.contains("]" + delimiter))
+        delimiter += '=';
+    const auto &d = game.distribution;
+    const auto appId = d.appId.isEmpty() ? defaultAppId(game) : d.appId;
+    if (!validAppId(appId))
+        return fail(error, "Choose a valid mobile app ID.");
+    QByteArray config = "set(RPG_PLATFORM " + d.platform.toUtf8() + ")\n";
+    config += "set(RPG_APP_ID " + appId.toUtf8() + ")\n";
+    config += "set(RPG_GAME_TITLE [" + delimiter + "[" + title + "]" + delimiter + "])\n";
+    config += d.online ? "set(RPG_ONLINE ON)\n" : "set(RPG_ONLINE OFF)\n";
+    config += "set(RPG_VERSION 1.0.0)\n";
+    if (!writeFile(folder.filePath("GameConfig.cmake"), config))
+        return fail(error, "Cannot write the mobile build settings.");
+
+    QImage icon(1024, 1024, QImage::Format_RGB32);
+    QPainter painter(&icon);
+    QLinearGradient sky(0, 0, 0, 1024);
+    sky.setColorAt(0, QColor("#183462"));
+    sky.setColorAt(1, QColor("#47afa4"));
+    painter.fillRect(icon.rect(), sky);
+    painter.drawImage(QRect(128, 128, 768, 768), sprite(game.graphic));
+    painter.end();
+    return icon.save(folder.filePath("Icon.png")) || fail(error, "Cannot write the mobile game icon.");
+}
+
 bool copyClient(const Project &project, const ClientPlatform &target, const QDir &folder, QString &error) {
     if (!target.available())
         return fail(error, "Install a compatible player for the selected platform.");
@@ -98,6 +164,8 @@ bool copyClient(const Project &project, const ClientPlatform &target, const QDir
     game.distribution.platform = target.id;
     if (!saveProject(game, folder.filePath("Game.rpgw"), error))
         return false;
+    if (mobilePlatform(target.id))
+        return copyMobileProject(game, folder, error);
 
     const QDir source(target.directory);
     const auto player = executable(target.id);
@@ -129,17 +197,6 @@ bool copyClient(const Project &project, const ClientPlatform &target, const QDir
                 return fail(error, "Cannot copy " + relative + " from the selected platform.");
         }
     }
-    return true;
-}
-
-bool writeFile(const QString &path, const QByteArray &data, bool executable = false) {
-    QFile output(path);
-    if (!output.open(QFile::WriteOnly | QFile::NewOnly) || output.write(data) != data.size() ||
-        !output.flush())
-        return false;
-    if (executable &&
-        !output.setPermissions(output.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther))
-        return false;
     return true;
 }
 
@@ -226,7 +283,8 @@ bool copyServer(const Project &project, const QDir &root, QString &error) {
 #endif
     const auto guide =
         QString("# Your game server\n\n"
-                "Keep this directory private. Distribute only the Client folder.\n\n"
+                "Keep this directory private. For mobile, build and distribute the app using "
+                "`Client/README.md`. For desktop, distribute the Client folder.\n\n"
                 "If this folder includes `Start Server.command`, double-click it on macOS with Python 3.10+ "
                 "to host a local JSON world. Use a client exported for 127.0.0.1 for this local test.\n\n"
                 "The exported game is already installed at `server/project/Game.rpgw`. On Linux with Docker "
@@ -283,8 +341,12 @@ QList<ClientPlatform> clientPlatforms() {
     QList<ClientPlatform> platforms{{"macos-arm64", "macOS  ·  Apple silicon", {}},
                                     {"windows-x86_64", "Windows  ·  x64", {}},
                                     {"linux-x86_64", "Linux  ·  x64", {}},
-                                    {"linux-arm64", "Linux  ·  ARM64", {}}};
+                                    {"linux-arm64", "Linux  ·  ARM64", {}},
+                                    {"ios", "iOS  ·  iPhone & iPad", ":/mobile-kit"},
+                                    {"android", "Android  ·  ARM64", ":/mobile-kit"}};
     for (auto &entry : platforms) {
+        if (mobilePlatform(entry.id))
+            continue;
         entry.directory = platformTemplate(entry.id);
         if (!entry.available() && entry.id == hostPlatform()) {
             entry.directory = nativePlayer();
@@ -298,7 +360,17 @@ QList<ClientPlatform> clientPlatforms() {
     return platforms;
 }
 
+QString defaultAppId(const Project &project) {
+    return "studio.rpgmakets.game" + project.worldId.left(8);
+}
+
 QString distributionError(const Distribution &d) {
+    if (mobilePlatform(d.platform)) {
+        if (!d.appId.isEmpty() && !validAppId(d.appId))
+            return "Use a reverse-domain app ID such as com.example.mygame.";
+        if (!d.touch.valid())
+            return "Choose valid touch controls with three different button bindings.";
+    }
     if (!d.online)
         return {};
     if (!validServerHost(d.host))

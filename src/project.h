@@ -102,6 +102,18 @@ struct Script {
 Script scriptTemplate(const QString &name);
 QList<Script> starterScripts();
 
+struct TouchSettings {
+    bool leftHanded = false, dpad = false;
+    int size = 100, opacity = 75, inset = 16;
+    QString action = "space", cancel = "esc", menu = "i";
+    bool valid() const;
+    bool operator==(const TouchSettings &) const = default;
+};
+bool validAppId(const QString &id);
+inline bool mobilePlatform(const QString &platform) {
+    return platform == "ios" || platform == "android";
+}
+
 struct Distribution {
     bool online = false;
     QString host = "127.0.0.1";
@@ -109,6 +121,8 @@ struct Distribution {
     QString accountUrl = "http://127.0.0.1:8089";
     QString platform;
     bool includeServer = false;
+    QString appId;
+    TouchSettings touch;
     bool operator==(const Distribution &) const = default;
 };
 bool validServerHost(const QString &host);

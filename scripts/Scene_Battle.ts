@@ -92,7 +92,8 @@ class Scene_Battle {
         Graphics.sprite(this.enemy.graphic, 248, 120, 144);
         this.window.drawBackground();
         this.window.drawText(15, 39, `${this.enemy.name}     HP ${this.enemy.hp}`, 21);
-        this.window.drawText(67, 40, "Enter   Attack                 I   Inventory");
+        this.window.drawText(67, 40, "Enter   Attack                 I   Inventory", 16, "center",
+                             "{confirm}   Attack                 {menu}   Inventory");
     }
 
     private drawShared(): void {
@@ -118,10 +119,10 @@ class Scene_Battle {
         }
 
         Graphics.rect(151, 368, 62, 28, "#dbe8ff", 255, 4);
-        Graphics.text(151, 368, 62, 28, "Enter", 15, "center", "#162445");
+        Graphics.text(151, 368, 62, 28, "Enter", 15, "center", "#162445", "{confirm}");
         Graphics.text(224, 368, 98, 28, "Attack", 17, "left");
         Graphics.rect(352, 368, 28, 28, "#dbe8ff", 255, 4);
-        Graphics.text(352, 368, 28, 28, "I", 15, "center", "#162445");
+        Graphics.text(352, 368, 28, 28, "I", 15, "center", "#162445", "{menu}");
         Graphics.text(391, 368, 110, 28, "Inventory", 17, "left");
 
         const names = this.fighters.length ? this.fighters : [this.actor.name];

@@ -1,5 +1,6 @@
 #include "play.h"
 #include "dialogs.h"
+#include "touch.h"
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QTimer>
@@ -13,12 +14,14 @@ int number(const QJsonValue &v, int low = -32768, int high = 32768) {
 QRect rectangle(const QJsonArray &row) {
     return {number(row.at(1)), number(row.at(2)), number(row.at(3), 0), number(row.at(4), 0)};
 }
-void drawText(QPainter &p, const QJsonArray &row) {
+void drawText(QPainter &p, const QJsonArray &row, const Project &project) {
     const auto rect = rectangle(row);
     auto font = p.font();
     int size = number(row.at(6), 1, 180);
     font.setPixelSize(size);
-    const auto text = row.at(5).toString();
+    const auto text = row.at(9).isString() && isMobile(project)
+                          ? touchPrompt(row.at(9).toString(), project.distribution.touch)
+                          : row.at(5).toString();
     int width = QFontMetrics(font).horizontalAdvance(text);
     if (width > rect.width())
         font.setPixelSize(qMax(1, size * rect.width() / width));
@@ -35,7 +38,7 @@ void drawSprite(QPainter &p, const QJsonArray &row) {
 }
 } // namespace
 void drawFrame(QPainter &p, const Project &project, const Tiles &tiles, const Frame &frame, double seconds) {
-    const auto viewport = p.viewport().size();
+    const auto viewport = p.window().size();
     p.fillRect(QRect({}, viewport), QColor("#14172b"));
     for (int i = 0; i < frame.draws.size(); ++i) {
         auto row = frame.draws.at(i).toArray();
@@ -83,7 +86,7 @@ void drawFrame(QPainter &p, const Project &project, const Tiles &tiles, const Fr
             p.setBrush(fill);
             p.drawRoundedRect(rectangle(row), radius, radius);
         } else if (type == "text")
-            drawText(p, row);
+            drawText(p, row, project);
     }
 }
 
@@ -135,6 +138,7 @@ namespace {
 class PlayWindow final : public QDialog {
     const Project &project;
     FrameRenderer renderer;
+    TouchControls controls;
     ScriptSession session;
     QTimer timer;
     QStringList pressed, held;
@@ -163,7 +167,16 @@ class PlayWindow final : public QDialog {
         pressed.clear();
         QDialog::focusOutEvent(e);
     }
+    bool event(QEvent *event) override {
+        if ((event->type() == QEvent::TouchBegin || event->type() == QEvent::MouseButtonPress) &&
+            scriptError && isMobile(project)) {
+            reject();
+            return true;
+        }
+        return QDialog::event(event);
+    }
     void tick() {
+        const auto taps = controls.takePressed();
         // Hold game logic and discard taps during the transition, keeping held movement keys.
         if (renderer.transitioning()) {
             pressed.clear();
@@ -171,10 +184,12 @@ class PlayWindow final : public QDialog {
             return;
         }
         Frame next;
-        scriptError = session.frame(next, pressed, held);
+        scriptError = session.frame(next, pressed + taps, held + controls.held());
         pressed.clear();
         if (scriptError || next.finished)
             timer.stop();
+        if (scriptError)
+            removeEventFilter(&controls);
         if (next.finished) {
             accept();
             return;
@@ -190,21 +205,28 @@ class PlayWindow final : public QDialog {
             p.setPen(Qt::white);
             p.drawText(rect().adjusted(28, 28, -28, -55), Qt::AlignLeft | Qt::TextWordWrap,
                        "Script error\n\n" + scriptError.describe(project.scripts));
-            p.drawText(rect().adjusted(28, 0, -28, -22), Qt::AlignBottom, "Press any key to return.");
+            p.drawText(rect().adjusted(28, 0, -28, -22), Qt::AlignBottom,
+                       isMobile(project) ? "Tap to return." : "Press any key to return.");
             return;
         }
-        renderer.paint(p);
+        controls.paint(p, renderer);
     }
 
   public:
     ScriptError error() const { return scriptError; }
-    PlayWindow(QWidget *parent, const Project &p) : QDialog(parent), project(p), renderer(p) {
+    PlayWindow(QWidget *parent, const Project &p)
+        : QDialog(parent), project(p), renderer(p), controls(this, p) {
         setWindowTitle(parent ? p.title + " — Playtest" : p.title);
         setObjectName("playtest");
-        setFixedSize(640, 480);
+        if (isMobile(p))
+            resize(844, 390);
+        else
+            setFixedSize(640, 480);
         scriptError = session.start(project);
-        if (scriptError)
+        if (scriptError) {
+            removeEventFilter(&controls);
             return;
+        }
         connect(&timer, &QTimer::timeout, this, &PlayWindow::tick);
         timer.setTimerType(Qt::PreciseTimer);
         timer.start(16);
@@ -213,8 +235,15 @@ class PlayWindow final : public QDialog {
 };
 } // namespace
 ScriptError playtest(QWidget *parent, const Project &project) {
+#ifdef RPG_MOBILE_BUILD
+    auto *window = new PlayWindow(parent, project);
+    window->setAttribute(Qt::WA_DeleteOnClose);
+    window->showFullScreen();
+    return window->error();
+#else
     PlayWindow window(parent, project);
     window.exec();
     return window.error();
+#endif
 }
 } // namespace rpg

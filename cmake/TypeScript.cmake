@@ -16,11 +16,8 @@ function(fetch_source name url sha256 root)
 endfunction()
 
 set(qjs "${CMAKE_CURRENT_BINARY_DIR}/deps/quickjs-2025-09-13")
-set(ts "${CMAKE_CURRENT_BINARY_DIR}/deps/package")
 fetch_source(quickjs.tar.xz https://bellard.org/quickjs/quickjs-2025-09-13-2.tar.xz
     996c6b5018fc955ad4d06426d0e9cb713685a00c825aa5c0418bd53f7df8b0b4 "${qjs}")
-fetch_source(typescript.tgz https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz
-    10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3 "${ts}")
 
 add_library(quickjs STATIC "${qjs}/quickjs.c" "${qjs}/libregexp.c" "${qjs}/libunicode.c"
     "${qjs}/cutils.c" "${qjs}/dtoa.c")
@@ -33,10 +30,17 @@ if(NOT MSVC)
 endif()
 target_link_libraries(rpg_core PRIVATE quickjs)
 
+file(READ "${qjs}/LICENSE" qjs_license)
+set(notices "${CMAKE_CURRENT_BINARY_DIR}/ThirdPartyNotices.txt")
+if(RPG_PRECOMPILED_SCRIPTS)
+    file(CONFIGURE OUTPUT "${notices}" CONTENT "QuickJS\n@qjs_license@" @ONLY)
+    return()
+endif()
+set(ts "${CMAKE_CURRENT_BINARY_DIR}/deps/package")
+fetch_source(typescript.tgz https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz
+    10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3 "${ts}")
 file(GLOB ts_libs "${ts}/lib/lib.es*.d.ts" "${ts}/lib/lib.decorators*.d.ts")
 qt_add_resources(rpg_core compiler PREFIX "/ts" BASE "${ts}/lib" FILES "${ts}/lib/typescript.js" ${ts_libs})
-file(READ "${qjs}/LICENSE" qjs_license)
 file(READ "${ts}/LICENSE.txt" ts_license)
 file(READ "${ts}/ThirdPartyNoticeText.txt" ts_notices)
-set(notices "${CMAKE_CURRENT_BINARY_DIR}/ThirdPartyNotices.txt")
 file(CONFIGURE OUTPUT "${notices}" CONTENT "QuickJS\n@qjs_license@\nTypeScript\n@ts_license@\n@ts_notices@" @ONLY)
