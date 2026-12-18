@@ -59,6 +59,7 @@ void exportTests() {
     auto json = QJsonDocument::fromJson(read(oldPath)).object();
     auto settings = json["distribution"].toObject();
     settings["zip"] = true;
+    settings.remove("touch");
     json["distribution"] = settings;
     QFile oldProject(oldPath);
     CHECK(oldProject.open(QFile::WriteOnly));
@@ -78,6 +79,48 @@ void exportTests() {
     CHECK(client && client->distribution.online && client->distribution.host == d.host &&
           client->distribution.port == d.port && client->distribution.accountUrl == d.accountUrl);
     CHECK(projectFingerprint(*client) == projectFingerprint(game));
+
+    auto mobile = game;
+    auto &release = mobile.distribution;
+    release.platform = "ios";
+    release.appId = "bad id)";
+    const auto ios = folder.filePath("iPhone");
+    CHECK(!exportRelease(mobile, ios, error) && !QFile::exists(ios));
+    release.appId = "games.example.willow";
+    release.touch = {true, true, 120, 60, 32, "z", "x", "m"};
+    CHECK(exportRelease(mobile, ios, error));
+    const auto iosProject = loadProject(ios + "/Client/Game.rpgw", error);
+    CHECK(iosProject && iosProject->distribution.touch == release.touch);
+    CHECK(iosProject->distribution.appId == release.appId && iosProject->distribution.platform == "ios");
+    CHECK(projectFingerprint(*iosProject) == projectFingerprint(game));
+    CHECK(read(ios + "/Client/Game.rpgw") == read(ios + "/Server/server/project/Game.rpgw"));
+    CHECK(read(ios + "/Client/GameConfig.cmake").contains("set(RPG_APP_ID games.example.willow)"));
+    CHECK(read(ios + "/Client/Info.plist.in").contains("UIInterfaceOrientationLandscapeLeft"));
+    CHECK(QImage(ios + "/Client/Icon.png").size() == QSize(1024, 1024));
+    CHECK(!QFile::exists(ios + "/Client/src/worldserver.cpp") && !QFile::exists(ios + "/Client/server"));
+    release.platform = "android";
+    release.online = release.includeServer = false;
+    release.touch.menu = release.touch.action;
+    const auto android = folder.filePath("Android");
+    CHECK(!exportRelease(mobile, android, error) && !QFile::exists(android));
+    release.touch.menu = "i";
+    mobile.title = "Valley ]=] ${TITLE} & friends";
+    CHECK(exportRelease(mobile, android, error));
+    const auto config = read(android + "/Client/GameConfig.cmake");
+    CHECK(config.contains("set(RPG_GAME_TITLE [==[Valley ]=] ${TITLE} & friends]==])"));
+    CHECK(config.contains("set(RPG_PLATFORM android)") && config.contains("set(RPG_ONLINE OFF)"));
+    CHECK(!QFile::exists(android + "/Server"));
+    for (auto file : {"CMakeLists.txt", "AndroidManifest.xml.in", "src/touch.cpp", "scripts/Main.ts",
+                      "vendor/quickjs.tar.xz", "Scripts.json", "README.md"})
+        CHECK(!read(android + "/Client/" + file).isEmpty());
+    const auto compiled = QJsonDocument::fromJson(read(android + "/Client/Scripts.json")).object();
+    CHECK(!compiled.isEmpty() && !QFile::exists(android + "/Client/vendor/typescript.tgz"));
+    for (const auto &section : mobile.scripts) {
+        if (!section.enabled)
+            continue;
+        auto id = QCryptographicHash::hash(section.source.toUtf8(), QCryptographicHash::Sha256).toHex();
+        CHECK(compiled[QString::fromLatin1(id)].toObject()["code"].isString());
+    }
 
     Editor editor;
     const auto action = editor.findChild<QAction *>("exportGame");
@@ -102,6 +145,20 @@ void exportTests() {
             output->setText(folder.filePath("New"));
             CHECK(submit->isEnabled());
             screenshot(dialog, "export-offline");
+            const int desktop = platform->currentIndex();
+            auto *appId = dialog->findChild<QLineEdit *>("mobileAppId");
+            auto *controls = dialog->findChild<QPushButton *>("touchControls");
+            CHECK(appId && controls && !controls->isVisible());
+            platform->setCurrentIndex(platform->findData("ios"));
+            CHECK(controls->isVisible() && appId->isVisible() && submit->isEnabled());
+            appId->setText("my game");
+            CHECK(!submit->isEnabled());
+            appId->setText("studio.example.willow");
+            platform->setCurrentIndex(platform->findData("android"));
+            CHECK(controls->isVisible() && submit->isEnabled());
+            screenshot(dialog, "export-mobile");
+            platform->setCurrentIndex(desktop);
+            CHECK(!controls->isVisible());
             online->click();
             CHECK(server->isVisible() && host->isVisible());
             host->setText("host:42");
@@ -123,6 +180,36 @@ void exportTests() {
     if (failure)
         std::rethrow_exception(failure);
     CHECK(!editor.document().distribution.online);
+
+    auto *editTouch = editor.findChild<QAction *>("editTouchControls");
+    CHECK(editTouch);
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        try {
+            CHECK(dialog && dialog->objectName() == "touchDialog");
+            auto *movement = dialog->findChild<QComboBox *>("touchMovement");
+            auto *opacity = dialog->findChild<QSlider *>("touchOpacity");
+            auto *key = dialog->findChild<QComboBox *>("touchAction");
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            CHECK(movement && opacity && key && buttons);
+            key->setCurrentIndex(key->findData("esc"));
+            CHECK(!buttons->button(QDialogButtonBox::Ok)->isEnabled());
+            buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+            CHECK(key->currentData() == "space");
+            movement->setCurrentIndex(1);
+            opacity->setValue(88);
+            screenshot(dialog, "touch-controls");
+            buttons->button(QDialogButtonBox::Ok)->click();
+        } catch (...) {
+            failure = std::current_exception();
+            if (dialog)
+                dialog->reject();
+        }
+    });
+    editTouch->trigger();
+    if (failure)
+        std::rethrow_exception(failure);
+    CHECK(editor.document().distribution.touch.opacity == 88 && editor.document().distribution.touch.dpad);
 
     // Exercise the asynchronous Export button and keep export settings in the project.
     const auto published = folder.filePath("Published");
@@ -154,5 +241,6 @@ void exportTests() {
     feedback.stop();
     CHECK(created);
     CHECK(editor.document().distribution.online);
+    CHECK(editor.document().distribution.touch.opacity == 88);
     CHECK(QFile::exists(published + "/Client/Game.rpgw") && !QFile::exists(published + "/Server"));
 }

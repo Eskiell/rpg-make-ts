@@ -258,6 +258,15 @@ void Editor::createActions() {
     auto *game = menuBar()->addMenu("&Game");
     bar->addSeparator();
     action(game, "Playtest", "play", Qt::Key_F12, [this] { testGame(); });
+    action(
+        game, "Touch Controls…", "", {},
+        [this] {
+            auto next = project;
+            if (touchDialog(this, next) && next.distribution != project.distribution)
+                commit(next, active, "Touch Controls", false);
+        },
+        false)
+        ->setObjectName("editTouchControls");
     auto *online = action(game, "Multiplayer…", "online", Qt::SHIFT | Qt::Key_F12,
                           [this] { multiplayerDialog(this, project); });
     if (auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(online)))

@@ -31,7 +31,10 @@ class Graphics {
     }
 
     static text(x: number, y: number, width: number, height: number, text: string,
-                size = 16, align = "center", color = "#ffffff"): void {
-        this.commands.push(["text", x, y, width, height, text, size, align, color]);
+                size = 16, align = "center", color = "#ffffff", mobileText?: string): void {
+        const command: DrawCommand = ["text", x, y, width, height, text, size, align, color];
+        // The same online frame can reach players using different controls.
+        if (mobileText !== undefined) command.push(mobileText);
+        this.commands.push(command);
     }
 }

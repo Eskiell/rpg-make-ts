@@ -1,6 +1,7 @@
 #include "dialogs.h"
 #include "online.h"
 #include "play.h"
+#include "touch.h"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QtWidgets>
@@ -46,7 +47,7 @@ class OnlineCanvas final : public QWidget {
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         if (message.isEmpty()) {
-            renderer.paint(painter);
+            controls.paint(painter, renderer);
             return;
         }
         painter.fillRect(rect(), QColor("#151d30"));
@@ -55,9 +56,11 @@ class OnlineCanvas final : public QWidget {
     }
 
   public:
-    explicit OnlineCanvas(const Project &p) : renderer(p) {
+    TouchControls controls;
+    explicit OnlineCanvas(const Project &p) : renderer(p), controls(this, p) {
         setObjectName("onlineCanvas");
-        setFixedSize(640, 480);
+        if (!isMobile(p))
+            setFixedSize(640, 480);
         setFocusPolicy(Qt::StrongFocus);
     }
     void showFrame(const Frame &frame) {
@@ -65,8 +68,8 @@ class OnlineCanvas final : public QWidget {
         renderer.present(frame);
         update();
     }
-    void disconnected(const QString &reason) {
-        message = "Disconnected\n\n" + reason + "\n\nPress Esc to return.";
+    void disconnected(const QString &reason, bool mobile) {
+        message = "Disconnected\n\n" + reason + (mobile ? "" : "\n\nPress Esc to return.");
         update();
     }
 };
@@ -82,6 +85,8 @@ class OnlineGame final : public QDialog {
     QPlainTextEdit *log = new QPlainTextEdit;
     QLineEdit *chat = new QLineEdit;
     QPushButton *send = button("Send", "sendChat");
+    QStackedLayout *pages = nullptr;
+    QPushButton *chatButton = nullptr;
     QTimer timer;
     QStringList pressed, held;
     bool connected = false;
@@ -90,8 +95,17 @@ class OnlineGame final : public QDialog {
     void clearKeys() {
         held.clear();
         pressed.clear();
+        canvas->controls.clear();
         if (connected)
             client.sendInput({}, {});
+    }
+    void showChat(bool open) {
+        clearKeys();
+        pages->setCurrentIndex(open ? 1 : 0);
+        if (!open) {
+            QGuiApplication::inputMethod()->hide();
+            canvas->setFocus();
+        }
     }
     bool eventFilter(QObject *object, QEvent *event) override {
         if (object == chat) {
@@ -101,7 +115,10 @@ class OnlineGame final : public QDialog {
                 const auto key = static_cast<QKeyEvent *>(event)->key();
                 if (key == Qt::Key_Escape) {
                     chat->clear();
-                    canvas->setFocus();
+                    if (pages)
+                        showChat(false);
+                    else
+                        canvas->setFocus();
                     return true;
                 }
                 if (key == Qt::Key_Return || key == Qt::Key_Enter) {
@@ -127,7 +144,14 @@ class OnlineGame final : public QDialog {
         }
         if (chat->hasFocus())
             return;
+        if (pages && pages->currentIndex() == 1) {
+            if (event->key() == Qt::Key_Escape || event->key() == Qt::Key_Back)
+                showChat(false);
+            return;
+        }
         if (event->key() == Qt::Key_T) {
+            if (pages)
+                showChat(true);
             chat->setFocus();
             return;
         }
@@ -147,7 +171,11 @@ class OnlineGame final : public QDialog {
         if (connected && !text.isEmpty())
             client.sendChat(text);
         chat->clear();
-        canvas->setFocus();
+        if (pages) {
+            chat->clearFocus();
+            QGuiApplication::inputMethod()->hide();
+        } else
+            canvas->setFocus();
     }
     void status(int mapId, int online, const QStringList &nearby) {
         count->setText(QString("%1 online").arg(online));
@@ -187,50 +215,107 @@ class OnlineGame final : public QDialog {
             QPushButton#sendChat:enabled { background: #237464; }
             QPushButton#sendChat:hover { background: #318e7b; }
         )");
-        auto *layout = new QHBoxLayout(this);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(0);
-        layout->addWidget(canvas);
         auto *panel = new QWidget;
-        panel->setFixedSize(246, 480);
-        layout->addWidget(panel);
         auto *side = new QVBoxLayout(panel);
         side->setContentsMargins(13, 12, 13, 12);
         side->setSpacing(8);
         auto *bar = new QHBoxLayout;
         auto *leave = button("Leave", "leaveWorld");
         leave->setFocusPolicy(Qt::NoFocus);
+        if (isMobile(p)) {
+            resize(844, 390);
+            pages = new QStackedLayout(this);
+            pages->setContentsMargins(0, 0, 0, 0);
+            auto *world = new QWidget;
+            pages->addWidget(world);
+            pages->addWidget(panel);
+            // Keep the chat button outside the canvas' multitouch event filter.
+            auto *view = new QGridLayout(world);
+            view->setContentsMargins(0, 0, 0, 0);
+            view->addWidget(canvas, 0, 0);
+            chatButton = button("Leave", "openChat");
+            chatButton->setFocusPolicy(Qt::NoFocus);
+            chatButton->setFixedSize(78, 44);
+            auto *corner = new QHBoxLayout;
+            corner->setContentsMargins(0, 8, 12, 0);
+            corner->addWidget(chatButton);
+            view->addLayout(corner, 0, 0, Qt::AlignRight | Qt::AlignTop);
+            auto *back = button("Back", "closeChat");
+            for (auto *control : {back, leave, send})
+                control->setMinimumSize(76, 44);
+            bar->addWidget(back);
+            mapName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            bar->addWidget(mapName, 2);
+            connect(back, &QPushButton::clicked, this, [this] { showChat(false); });
+            connect(chatButton, &QPushButton::clicked, this, [this] {
+                if (connected)
+                    showChat(true);
+                else
+                    reject();
+            });
+            connect(qApp, &QGuiApplication::applicationStateChanged, this,
+                    [this](Qt::ApplicationState state) {
+                        if (state != Qt::ApplicationActive)
+                            clearKeys();
+                    });
+        } else {
+            auto *layout = new QHBoxLayout(this);
+            layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSpacing(0);
+            layout->addWidget(canvas);
+            panel->setFixedSize(246, 480);
+            layout->addWidget(panel);
+            setFixedSize(canvas->width() + panel->width(), canvas->height());
+        }
         bar->addWidget(count, 1);
         bar->addWidget(leave);
         side->addLayout(bar);
-        side->addWidget(mapName);
-        side->addWidget(label("Players on this map"));
         players->setObjectName("playerList");
         players->setFocusPolicy(Qt::NoFocus);
         players->setSelectionMode(QAbstractItemView::NoSelection);
-        side->addWidget(players, 2);
-        side->addWidget(label("Map chat"));
         log->setObjectName("chatLog");
         log->setReadOnly(true);
         log->setFocusPolicy(Qt::NoFocus);
         log->setMaximumBlockCount(150);
-        side->addWidget(log, 3);
         auto *compose = new QHBoxLayout;
         chat->setObjectName("onlineChat");
         chat->setMaxLength(240);
-        chat->setPlaceholderText("T to chat");
+        chat->setPlaceholderText(pages ? "Message this map" : "T to chat");
         chat->setEnabled(false);
         chat->installEventFilter(this);
         send->setFocusPolicy(Qt::NoFocus);
         send->setEnabled(false);
         compose->addWidget(chat, 1);
         compose->addWidget(send);
-        side->addLayout(compose);
-        setFixedSize(canvas->width() + panel->width(), canvas->height());
+        if (pages) {
+            // Keep the composer near the top, above the on-screen keyboard.
+            chat->setMinimumHeight(44);
+            QScroller::grabGesture(players->viewport(), QScroller::TouchGesture);
+            QScroller::grabGesture(log->viewport(), QScroller::TouchGesture);
+            side->addLayout(compose);
+            auto *columns = new QGridLayout;
+            columns->addWidget(label("Players on this map"), 0, 0);
+            columns->addWidget(label("Map chat"), 0, 1);
+            columns->addWidget(players, 1, 0);
+            columns->addWidget(log, 1, 1);
+            columns->setColumnStretch(0, 1);
+            columns->setColumnStretch(1, 2);
+            side->addLayout(columns);
+        } else {
+            side->addWidget(mapName);
+            side->addWidget(label("Players on this map"));
+            side->addWidget(players, 2);
+            side->addWidget(label("Map chat"));
+            side->addWidget(log, 3);
+            side->addLayout(compose);
+        }
         connect(leave, &QPushButton::clicked, this, &QDialog::reject);
         connect(send, &QPushButton::clicked, this, &OnlineGame::sendMessage);
         connect(&client, &WorldClient::joined, this, [this] {
             connected = true;
+            if (chatButton)
+                chatButton->setText("Chat");
+            canvas->controls.clear();
             chat->setEnabled(true);
             send->setEnabled(true);
             canvas->setFocus();
@@ -253,7 +338,11 @@ class OnlineGame final : public QDialog {
             players->clear();
             chat->setEnabled(false);
             send->setEnabled(false);
-            canvas->disconnected(reason);
+            if (pages) {
+                showChat(false);
+                chatButton->setText("Leave");
+            }
+            canvas->disconnected(reason, pages != nullptr);
             canvas->setFocus();
         });
         connect(this, &QDialog::finished, this, [this] {
@@ -264,7 +353,7 @@ class OnlineGame final : public QDialog {
         });
         timer.setTimerType(Qt::PreciseTimer);
         connect(&timer, &QTimer::timeout, this, [this] {
-            client.sendInput(pressed, held);
+            client.sendInput(pressed + canvas->controls.takePressed(), held + canvas->controls.held());
             pressed.clear();
             canvas->update();
         });
@@ -316,11 +405,65 @@ QPixmap loginBackdrop(const Project &project, const QString &base64) {
 class AccountLogin final : public QDialog {
     QNetworkAccessManager network;
     const Distribution &destination;
+    QPixmap backdrop;
+    QScrollArea *scroll = nullptr;
     QLineEdit *name = new QLineEdit;
     QLineEdit *password = new QLineEdit;
     QButtonGroup *avatars = new QButtonGroup(this);
     QPushButton *play = button({}, "playGame");
     QLabel *hint = label({}, "nameHint");
+
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        QRect crop({}, size().scaled(backdrop.size(), Qt::KeepAspectRatio));
+        crop.moveCenter(backdrop.rect().center());
+        painter.drawPixmap(rect(), backdrop, crop);
+    }
+    void adjustForKeyboard() {
+        // Android resizes the window with adjustResize. Other platforms can overlay the form.
+#ifndef Q_OS_ANDROID
+        const auto *keyboard = QGuiApplication::inputMethod();
+        const auto bounds = keyboard->keyboardRectangle().toAlignedRect().intersected(rect());
+        const auto covered =
+            keyboard->isVisible() && bounds.bottom() == rect().bottom() ? bounds.height() : 0;
+        layout()->setContentsMargins(16, 8, 16, 8 + covered);
+#endif
+        QTimer::singleShot(0, this, [this] {
+            if (name->hasFocus() || password->hasFocus())
+                scroll->ensureWidgetVisible(focusWidget(), 4, 4);
+        });
+    }
+    void mobileLayout(QHBoxLayout *layout, QFrame *panel, Qt::Alignment alignment) {
+        resize(844, 390);
+        layout->setContentsMargins(16, 8, 16, 8);
+        scroll = new QScrollArea;
+        scroll->setStyleSheet("QScrollArea {background: transparent;}");
+        scroll->viewport()->setAutoFillBackground(false);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        scroll->setAlignment(Qt::AlignVCenter | alignment);
+        scroll->setFocusPolicy(Qt::NoFocus);
+        layout->addWidget(scroll);
+        panel->setMaximumWidth(612);
+        scroll->setWidget(panel);
+        panel->setAutoFillBackground(false);
+        QScroller::grabGesture(scroll->viewport(), QScroller::TouchGesture);
+        auto *keyboard = QGuiApplication::inputMethod();
+        connect(keyboard, &QInputMethod::keyboardRectangleChanged, this, &AccountLogin::adjustForKeyboard);
+        connect(keyboard, &QInputMethod::visibleChanged, this, &AccountLogin::adjustForKeyboard);
+        connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *next) {
+            if (next == name || next == password)
+                adjustForKeyboard();
+        });
+        name->setInputMethodHints(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText);
+        connect(name, &QLineEdit::returnPressed, this, [this] { password->setFocus(); });
+        connect(password, &QLineEdit::returnPressed, this, &AccountLogin::signIn);
+        for (auto *edit : {name, password}) {
+            edit->setMinimumHeight(44);
+            edit->setFocusPolicy(Qt::ClickFocus);
+        }
+    }
 
     // An optional F11 layout places the actual native controls on a 768 x 576 canvas.
     // Validate before changing the default form so a missing control cannot lock players out.
@@ -374,6 +517,8 @@ class AccountLogin final : public QDialog {
     void signIn() {
         if (!play->isEnabled())
             return;
+        if (scroll)
+            QGuiApplication::inputMethod()->hide();
         play->setEnabled(false);
         name->setEnabled(false);
         password->setEnabled(false);
@@ -409,7 +554,8 @@ class AccountLogin final : public QDialog {
             }
             name->setEnabled(true);
             password->setEnabled(true);
-            password->setFocus();
+            if (!scroll)
+                password->setFocus();
             password->selectAll();
             validate();
             auto error = data["error"].toString().simplified().left(100);
@@ -459,53 +605,75 @@ class AccountLogin final : public QDialog {
         )")
                           .arg(background.name(), contrast(background), accent.name(), contrast(accent),
                                accent.lighter(110).name()));
-        auto *backdrop = new QLabel(this);
-        backdrop->setPixmap(loginBackdrop(project, theme["backgroundImage"].toString()));
-        backdrop->adjustSize();
-        setFixedSize(backdrop->size());
+        backdrop = loginBackdrop(project, theme["backgroundImage"].toString());
         auto *layout = new QHBoxLayout(this);
-        layout->setContentsMargins(32, 16, 32, 16);
         auto *panel = new QFrame;
         panel->setObjectName("loginPanel");
-        panel->setFixedWidth(352);
         const auto position = theme["panelPosition"].toString();
         const auto alignment = position == "left"    ? Qt::AlignLeft
                                : position == "right" ? Qt::AlignRight
                                                      : Qt::AlignHCenter;
-        layout->addWidget(panel, 0, Qt::AlignVCenter | alignment);
-        auto *form = new QVBoxLayout(panel);
-        form->setContentsMargins(24, 22, 24, 12);
-        form->setSpacing(7);
-        auto wording = [&](const QString &id, const QString &value) {
+        auto *intro = new QVBoxLayout;
+        auto *form = intro;
+        if (isMobile(project)) {
+            // Reflow desktop themes into two columns. Native fields stay legible with a keyboard open.
+            mobileLayout(layout, panel, alignment);
+            auto *columns = new QHBoxLayout(panel);
+            columns->setContentsMargins(18, 16, 18, 16);
+            columns->setSpacing(24);
+            form = new QVBoxLayout;
+            columns->addLayout(intro, 4);
+            columns->addLayout(form, 5);
+            intro->setSpacing(6);
+            form->setSpacing(6);
+        } else {
+            setFixedSize(backdrop.size());
+            layout->setContentsMargins(32, 16, 32, 16);
+            panel->setFixedWidth(352);
+            layout->addWidget(panel, 0, Qt::AlignVCenter | alignment);
+            panel->setLayout(form);
+            form->setContentsMargins(24, 22, 24, 12);
+            form->setSpacing(7);
+        }
+        auto wording = [&](QVBoxLayout *column, const QString &id, const QString &value) {
             auto *line = label({}, id);
-            form->addWidget(line);
+            column->addWidget(line);
             line->ensurePolished();
-            line->setText(line->fontMetrics().elidedText(value, Qt::ElideRight, 304));
+            line->setText(line->fontMetrics().elidedText(value, Qt::ElideRight, scroll ? 196 : 304));
             return line;
         };
-        wording("gameTitle", text("title", project.title));
-        wording("gameSubtitle", text("subtitle", "Sign in to enter the world."));
-        form->addSpacing(8);
+        wording(intro, "gameTitle", text("title", project.title));
+        wording(intro, "gameSubtitle", text("subtitle", "Sign in to enter the world."));
+        if (scroll)
+            intro->addStretch();
+        else
+            form->addSpacing(8);
         name->setObjectName("characterName");
         name->setMaxLength(16);
-        wording("nameLabel", text("nameLabel", "Username"))->setBuddy(name);
+        wording(form, "nameLabel", text("nameLabel", "Username"))->setBuddy(name);
         form->addWidget(name);
         password->setObjectName("characterPassword");
         password->setEchoMode(QLineEdit::Password);
-        wording("passwordLabel", text("passwordLabel", "Password"))->setBuddy(password);
+        wording(form, "passwordLabel", text("passwordLabel", "Password"))->setBuddy(password);
         form->addWidget(password);
         if (theme["showAvatars"].toBool(true)) {
-            wording("avatarLabel", text("avatarLabel", "Avatar"));
-            form->addLayout(avatarChoices(avatars, options.graphic, {96, 76}, 64));
+            wording(intro, "avatarLabel", text("avatarLabel", "Avatar"));
+            intro->addLayout(avatarChoices(avatars, options.graphic, scroll ? QSize(56, 56) : QSize(96, 76),
+                                           scroll ? 48 : 64));
         }
         hint->setWordWrap(true);
-        hint->setMinimumHeight(30);
+        hint->setMinimumHeight(scroll ? 44 : 30);
         form->addWidget(hint);
         play->setText(text("playText", "Play"));
-        play->setDefault(true);
+        play->setDefault(!scroll);
         form->addWidget(play);
         auto *create = button(text("registerText", "Create account"), "createAccount");
-        form->addWidget(create);
+        if (scroll) {
+            intro->addStretch();
+            create->setMinimumHeight(44);
+            play->setMinimumHeight(44);
+        }
+        intro->addWidget(create);
         connect(create, &QPushButton::clicked, this, [this] {
             if (!QDesktopServices::openUrl(QUrl(destination.accountUrl + "/register")))
                 hint->setText("Could not open your browser.");
@@ -513,9 +681,13 @@ class AccountLogin final : public QDialog {
         connect(name, &QLineEdit::textChanged, this, &AccountLogin::validate);
         connect(password, &QLineEdit::textChanged, this, &AccountLogin::validate);
         connect(play, &QPushButton::clicked, this, &AccountLogin::signIn);
-        customLayout(panel, theme["layout"].toObject());
+        if (scroll) {
+            panel->setMaximumHeight(panel->sizeHint().height());
+        } else {
+            customLayout(panel, theme["layout"].toObject());
+            name->setFocus();
+        }
         validate();
-        name->setFocus();
     }
 };
 
@@ -758,6 +930,7 @@ void multiplayerDialog(QWidget *parent, const Project &project) {
     // The editor's private test lobby uses local profiles. Published games require sign-in.
     Project preview = project;
     preview.distribution.online = false;
+    preview.distribution.platform.clear();
     Lobby lobby(parent, preview);
     lobby.exec();
 }
@@ -769,16 +942,44 @@ void playPublishedGame(QWidget *parent, const Project &project) {
         return;
     }
     if (!validAccountUrl(project.distribution.accountUrl)) {
+#ifdef RPG_MOBILE_BUILD
+        auto *error = new QMessageBox(QMessageBox::Critical, project.title,
+                                      "Invalid account service address.", QMessageBox::Ok, parent);
+        error->setAttribute(Qt::WA_DeleteOnClose);
+        error->show();
+#else
         QMessageBox::critical(parent, project.title, "Invalid account service address.");
+#endif
         return;
     }
+#ifdef RPG_MOBILE_BUILD
+    // Mobile clients run one application event loop. Keep it alive between the two top-level windows.
+    auto *login = new AccountLogin(parent, project, loginTheme(project));
+    login->setAttribute(Qt::WA_DeleteOnClose);
+    login->setAttribute(Qt::WA_QuitOnClose, false);
+    QObject::connect(login, &QDialog::accepted, login, [login, parent, &project] {
+        if (!login->options.ticket.isEmpty())
+            playOnline(parent, project, login->options);
+        else
+            QCoreApplication::quit();
+    });
+    QObject::connect(login, &QDialog::rejected, qApp, &QCoreApplication::quit);
+    login->showFullScreen();
+#else
     AccountLogin login(parent, project, loginTheme(project));
     if (login.exec() == QDialog::Accepted && !login.options.ticket.isEmpty())
         playOnline(parent, project, login.options);
+#endif
 }
 
 void playOnline(QWidget *parent, const Project &project, const OnlineOptions &options) {
+#ifdef RPG_MOBILE_BUILD
+    auto *game = new OnlineGame(parent, project, options);
+    game->setAttribute(Qt::WA_DeleteOnClose);
+    game->showFullScreen();
+#else
     OnlineGame game(parent, project, options);
     game.exec();
+#endif
 }
 } // namespace rpg

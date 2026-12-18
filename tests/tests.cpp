@@ -1522,11 +1522,13 @@ void onlineTests();
 void onlineGuiTests();
 void loginScreenTest();
 void exportTests();
+void touchTests();
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     styleEditor();
     try {
         exportTests();
+        touchTests();
         drawing();
         storage();
         upperLayers();

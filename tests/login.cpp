@@ -51,6 +51,92 @@ void inspect(const Project &game, const std::function<void(QDialog *)> &test) {
         std::rethrow_exception(failure);
     require(guard.isActive(), "timed out waiting for game");
 }
+
+void mobileLogin(Project game) {
+    game.distribution.platform = "ios";
+    inspect(game, [](QDialog *screen) {
+        screen->resize(568, 320);
+        QTest::qWait(20);
+        require(screen->size() == QSize(568, 320), "landscape phone login size");
+        for (auto id : {"characterName", "characterPassword", "playGame", "createAccount", "avatar3"}) {
+            auto *field = widget<QWidget>(screen, id);
+            require(field->height() >= 44 && field->visibleRegion().contains(field->rect().center()) &&
+                        screen->rect().contains(QRect(field->mapTo(screen, QPoint()), field->size())),
+                    "a mobile login control is clipped");
+        }
+        const auto path = qEnvironmentVariable("RPG_PREVIEWS");
+        if (!path.isEmpty())
+            require(screen->grab().save(path + "/mobile-login.png"), "saving mobile login preview");
+        auto *user = widget<QLineEdit>(screen, "characterName");
+        user->setText("Ada");
+        QTest::keyClick(user, Qt::Key_Return);
+        require(screen->focusWidget() == widget<QLineEdit>(screen, "characterPassword"), "mobile next field");
+        screen->reject();
+    });
+}
+
+void mobileOnline(Project game) {
+    game.distribution.platform = "android";
+    game.distribution.touch.action = "z";
+    QTcpServer world;
+    require(world.listen(QHostAddress::LocalHost), "mobile test world");
+    OnlineOptions options;
+    options.port = world.serverPort();
+    options.name = "Ada";
+    options.ticket = QString(64, 'a');
+    std::exception_ptr failure;
+    QTimer::singleShot(0, &world, [&] {
+        auto *screen = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        try {
+            require(screen && screen->objectName() == "onlinePlay", "mobile online dialog");
+            screen->resize(640, 340);
+            require(QTest::qWaitFor([&] { return world.hasPendingConnections(); }, 3000),
+                    "mobile world connection");
+            auto *peer = world.nextPendingConnection();
+            auto message = [&] {
+                require(QTest::qWaitFor([&] { return peer->canReadLine(); }, 3000), "mobile world input");
+                return QJsonDocument::fromJson(peer->readLine()).object();
+            };
+            peer->write(wire::encode(
+                {{"type", "hello"}, {"protocol", wire::Protocol}, {"game", projectFingerprint(game)}}));
+            require(message()["type"] == "join", "mobile world join");
+            peer->write(wire::encode({{"type", "joined"}}) +
+                        wire::encode({{"type", "frame"},
+                                      {"draws", QJsonArray{QJsonArray{"map", game.startMap, 0, 0}}}}));
+            auto *open = widget<QPushButton>(screen, "openChat");
+            auto *canvas = widget<QWidget>(screen, "onlineCanvas");
+            require(QTest::qWaitFor([&] { return open->text() == "Chat"; }, 3000), "mobile chat toggle");
+            require(canvas->size() == screen->size() && open->isVisible(), "mobile online canvas");
+            const auto path = qEnvironmentVariable("RPG_PREVIEWS");
+            if (!path.isEmpty())
+                require(screen->grab().save(path + "/mobile-online.png"), "saving mobile game preview");
+            QTest::mousePress(canvas, Qt::LeftButton, {}, {590, 265});
+            const auto action = message();
+            require(action["pressed"].toArray() == QJsonArray{"z"} &&
+                        action["held"].toArray() == QJsonArray{"z"},
+                    "custom action did not reach the world");
+            open->click();
+            require(message()["held"].toArray().isEmpty(), "opening chat did not release touch input");
+            QTest::mouseRelease(canvas, Qt::LeftButton, {}, {590, 265});
+            auto *chat = widget<QLineEdit>(screen, "onlineChat");
+            require(!canvas->isVisible() && chat->isVisible(), "mobile chat panel");
+            chat->setText("Hi!");
+            widget<QPushButton>(screen, "sendChat")->click();
+            require(message()["text"] == "Hi!", "sending mobile chat");
+            widget<QPushButton>(screen, "closeChat")->click();
+            require(canvas->isVisible() && !chat->isVisible(), "return to the mobile game");
+            open->click();
+            widget<QPushButton>(screen, "leaveWorld")->click();
+        } catch (...) {
+            failure = std::current_exception();
+            if (screen)
+                screen->reject();
+        }
+    });
+    playOnline(nullptr, game, options);
+    if (failure)
+        std::rethrow_exception(failure);
+}
 } // namespace
 
 void loginScreenTest() {
@@ -60,6 +146,8 @@ void loginScreenTest() {
     game.distribution.online = true;
     game.distribution.port = world.serverPort();
     game.distribution.accountUrl = QString("http://127.0.0.1:%1").arg(accounts.serverPort());
+    mobileLogin(game);
+    mobileOnline(game);
 
     auto custom = game;
     for (auto &section : custom.scripts)

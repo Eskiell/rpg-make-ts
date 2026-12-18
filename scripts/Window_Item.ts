@@ -26,6 +26,6 @@ class Window_Item extends Window_Base {
             const count = Main.party.itemNumber(item.id);
             this.drawText(y, 30, `${item.name}   (+${item.healing} HP)      ×${count}`);
         }
-        this.drawText(301, 35, "Enter to use     Esc to return", 14);
+        this.drawText(301, 35, "Enter to use     Esc to return", 14, "center", "{confirm} to use     {cancel} to return");
     }
 }

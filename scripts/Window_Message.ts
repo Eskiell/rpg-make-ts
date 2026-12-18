@@ -38,6 +38,6 @@ class Window_Message extends Window_Base {
         this.lines.slice(0, Window_Message.LINES).forEach((line, i) => {
             this.drawText(10 + i * 25, 25, line, 18, "left");
         });
-        this.drawText(112, 22, "Enter   ▼", 14, "right");
+        this.drawText(112, 22, "Enter   ▼", 14, "right", "{confirm}   ▼");
     }
 }
