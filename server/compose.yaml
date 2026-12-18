@@ -1,0 +1,57 @@
+name: rpg-make-ts
+services:
+  db:
+    image: rpg-make-ts-postgres:17
+    environment:
+      POSTGRES_DB: rpg
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run server/manage.sh up}
+      RPG_DB_PASSWORD: ${RPG_DB_PASSWORD:?Run server/manage.sh up}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d rpg"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - database:/var/lib/postgresql/data
+    networks: [storage]
+  server:
+    image: rpg-make-ts-server:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      LANG: C.UTF-8
+      RPG_DATABASE_URL: host=db port=5432 user=rpg dbname=rpg
+      PGPASSWORD: ${RPG_DB_PASSWORD:?Run server/manage.sh up}
+    ports:
+      - "127.0.0.1:${RPG_PANEL_PORT:-8088}:8088"
+      - "${RPG_GAME_BIND:-127.0.0.1}:${RPG_GAME_PORT:-42770}:42770"
+    command: ["--bind", "0.0.0.0", "--panel-bind", "0.0.0.0", "--max-players", "${RPG_MAX_PLAYERS:-64}", "--world-dir", "/data"]
+    volumes:
+      - world:/data
+    networks: [default, storage]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32M,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
+
+networks:
+  storage:
+    internal: true
+volumes:
+  database:
+  world:

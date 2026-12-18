@@ -50,6 +50,7 @@ class ScriptSession {
     ScriptError beginOnline(const QString &name, const QJsonObject &saved, const QJsonObject &world);
     ScriptError onlineState(QJsonObject &out, bool save = false);
     ScriptError setOnlineWorld(const QJsonObject &world);
+    ScriptError administer(const QJsonObject &request, QJsonObject &result);
 };
 bool validWorldValues(const QJsonObject &values);
 QJsonObject runtimeData(const Project &project);

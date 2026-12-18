@@ -1,7 +1,6 @@
+#include "administration.h"
 #include "worldwire.h"
 #include <QElapsedTimer>
-#include <QFile>
-#include <QLockFile>
 #include <QRegularExpression>
 #include <QTcpServer>
 #include <QTimer>
@@ -27,6 +26,7 @@ struct Peer {
     quint64 id;
     qint64 lastPacket, window, pausedUntil = 0;
     int commands = 0, chats = 0;
+    qint64 probe = -1, latency = -1;
     bool active = false;
     QString name, path, keyHash;
     std::unique_ptr<ScriptSession> game;
@@ -42,15 +42,6 @@ struct Peer {
 };
 using Connection = std::shared_ptr<Peer>;
 
-bool loadRecord(const QString &path, QJsonObject &data) {
-    QFile file(path);
-    if (!file.exists())
-        return true;
-    if (!file.open(QIODevice::ReadOnly) || file.size() > wire::MaxSave + 4096)
-        return false;
-    data = QJsonDocument::fromJson(file.readAll()).object();
-    return !data.isEmpty();
-}
 bool readKeys(const QJsonValue &value, QStringList &keys, int limit) {
     if (!value.isArray() || value.toArray().size() > limit)
         return false;
@@ -127,8 +118,10 @@ struct WorldServer::Impl {
     QTimer timer;
     QElapsedTimer clock;
     QMap<quint64, Connection> connections;
-    std::unique_ptr<QLockFile> lock;
-    QDir directory;
+    Administration admin;
+    QString directory;
+    QHostAddress bind;
+    quint16 port = 0;
     QString fingerprint;
     QJsonObject values;
     // Use monotonically increasing stamps so that map transfers also invalidate local caches.
@@ -143,6 +136,8 @@ struct WorldServer::Impl {
 
     Impl(WorldServer &owner, const Project &game) : server(owner), project(game) {
         QObject::connect(&listener, &QTcpServer::newConnection, &server, [this] { acceptClients(); });
+        QObject::connect(&server, &WorldServer::warning, &server,
+                         [this](const QString &issue) { admin.log(issue, "warning"); });
         timer.setTimerType(Qt::PreciseTimer);
         QObject::connect(&timer, &QTimer::timeout, &server, [this] { tick(); });
     }
@@ -150,8 +145,7 @@ struct WorldServer::Impl {
     bool saveWorld() {
         if (!dirty)
             return true;
-        const auto record = wire::encode({{"world", project.worldId}, {"values", values}});
-        if (!wire::writeFile(directory.filePath("world.json"), record))
+        if (!admin.store.write("world", {{"world", project.worldId}, {"values", values}}))
             return false;
         dirty = false;
         return true;
@@ -229,9 +223,9 @@ struct WorldServer::Impl {
         }
         if (save) {
             auto data = state.take("save").toObject();
-            if (data.isEmpty() || !wire::writeFile(peer.path, wire::encode({{"name", peer.name},
-                                                                            {"keyHash", peer.keyHash},
-                                                                            {"save", data}}))) {
+            if (data.isEmpty() ||
+                !admin.store.write(peer.path,
+                                   {{"name", peer.name}, {"keyHash", peer.keyHash}, {"save", data}})) {
                 error = "Cannot save this character.";
                 return false;
             }
@@ -267,6 +261,7 @@ struct WorldServer::Impl {
         socket->disconnect(&server);
         if (peer.active) {
             peer.active = false;
+            admin.log(peer.name + " disconnected.");
             leaveBattle(peer);
             --population;
             membershipChanged(peer.map);
@@ -280,9 +275,15 @@ struct WorldServer::Impl {
         }
         if (socket->state() == QAbstractSocket::ConnectedState) {
             socket->write(wire::encode({{"type", "end"}, {"reason", reason.left(512)}}));
+            socket->flush();
             socket->disconnectFromHost();
         }
-        socket->deleteLater();
+        if (socket->state() == QAbstractSocket::UnconnectedState) {
+            socket->deleteLater();
+        } else {
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            QTimer::singleShot(3000, socket, &QObject::deleteLater);
+        }
     }
     bool send(Peer &peer, const QJsonObject &message) {
         auto bytes = wire::encode(message);
@@ -310,15 +311,16 @@ struct WorldServer::Impl {
         static const QRegularExpression keyPattern(R"(^[0-9a-f]{64}\z)");
         if (!validPlayerName(name) || !keyPattern.match(key).hasMatch() || graphic < 1 || graphic > 3)
             return drop(peer, "Invalid name, avatar or character profile.");
+        if (admin.bans.contains(name, Qt::CaseInsensitive))
+            return drop(peer, "This character is banned from the world.");
         for (const auto &other : std::as_const(connections))
             if (other->active && other->name.toCaseFolded() == name.toCaseFolded())
                 return drop(peer, "That character is already connected.");
         peer.name = name;
-        peer.path =
-            directory.filePath(QString::fromLatin1(wire::digest(name.toCaseFolded().toUtf8())) + ".json");
+        peer.path = QString::fromLatin1(wire::digest(name.toCaseFolded().toUtf8()));
         peer.keyHash = QString::fromLatin1(wire::digest(key.toLatin1()));
         QJsonObject record;
-        if (!loadRecord(peer.path, record))
+        if (!admin.store.read(peer.path, record))
             return drop(peer, "The saved character is unreadable.");
         if (!record.isEmpty() && record["keyHash"] != peer.keyHash)
             return drop(peer, "That character belongs to another profile. Choose a different name.");
@@ -337,6 +339,7 @@ struct WorldServer::Impl {
         if (!capture(peer, true, error))
             return fail(peer, error);
         peer.active = true;
+        admin.log(name + " connected.");
         ++population;
         worldRevision = ++serial;
         // Stagger disk writes for players joining in a group.
@@ -360,7 +363,13 @@ struct WorldServer::Impl {
         if (type == "leave")
             return drop(peer, {});
         if (type == "ping") {
-            send(peer, {{"type", "pong"}});
+            peer.probe = now;
+            send(peer, {{"type", "pong"}, {"probe", now}});
+        } else if (type == "echo") {
+            if (peer.probe >= 0 && request["probe"].toInteger(-1) == peer.probe) {
+                peer.latency = now - peer.probe;
+                peer.probe = -1;
+            }
         } else if (type == "input") {
             peer.held.clear();
             if (!readKeys(request["pressed"], peer.pressed, 24) || !readKeys(request["held"], peer.held, 16))
@@ -369,6 +378,10 @@ struct WorldServer::Impl {
             auto text = request["text"].toString().simplified();
             if (text.isEmpty() || text.size() > wire::MaxChat || ++peer.chats > 5)
                 return;
+            if (admin.mutes.contains(peer.name, Qt::CaseInsensitive)) {
+                send(peer, {{"type", "chat"}, {"name", ""}, {"text", "Your character is muted."}});
+                return;
+            }
             const auto members = connections.values();
             for (const auto &other : members)
                 if (other->active && other->map == peer.map)
@@ -431,6 +444,7 @@ struct WorldServer::Impl {
         return {{"players", players},
                 {"count", population + int(!peer.active)},
                 {"values", values},
+                {"rates", admin.rates},
                 {"battles", battles}};
     }
     // Deliver committed writes before each session runs. Ordered turns also make a
@@ -527,6 +541,261 @@ struct WorldServer::Impl {
                 emit server.warning("Cannot save shared world data.");
         }
     }
+    bool reload(QString &error) {
+        QJsonObject record;
+        if (!admin.store.read("world", record) ||
+            (!record.isEmpty() && (record["world"] != project.worldId || !record["values"].isObject() ||
+                                   !validWorldValues(record["values"].toObject()))) ||
+            !admin.load(directory)) {
+            error = "Invalid world or administration data.";
+            return false;
+        }
+        dirty = record.isEmpty();
+        values = record.value("values").toObject();
+        worldRevision = ++serial;
+        if (!saveWorld()) {
+            error = "Cannot write world data.";
+            return false;
+        }
+        return true;
+    }
+    bool start(QString &error) {
+        if (listener.isListening()) {
+            error = "The world is already running.";
+            return false;
+        }
+        if (!listener.listen(bind, port)) {
+            error = listener.errorString();
+            return false;
+        }
+        port = listener.serverPort();
+        clock.start();
+        nextSave = SaveInterval;
+        timer.start(16);
+        admin.log(QString("World started on %1 port %2.").arg(bind.toString()).arg(port));
+        return true;
+    }
+    bool flush(QString &error) {
+        for (const auto &peer : std::as_const(connections))
+            if (peer->active && !capture(*peer, true, error))
+                return false;
+        if (!saveWorld()) {
+            error = "Cannot save shared world data.";
+            return false;
+        }
+        return true;
+    }
+    void pause() {
+        if (!listener.isListening())
+            return;
+        timer.stop();
+        listener.close();
+        const auto members = connections.values();
+        for (const auto &peer : members)
+            drop(*peer, "The world server stopped.");
+        if (!saveWorld())
+            emit server.warning("Cannot save shared world data.");
+        admin.log("World stopped.");
+    }
+
+    QJsonObject status() {
+        QJsonArray players, maps, items, battles;
+        QSet<const Encounter *> seen;
+        qint64 totalLatency = 0;
+        int measured = 0;
+        for (const auto &peer : std::as_const(connections)) {
+            if (!peer->active)
+                continue;
+            QJsonObject player;
+            if (peer->game->administer({{"action", "inspect"}}, player))
+                player = {{"editable", false}};
+            if (clock.elapsed() < peer->pausedUntil)
+                player["editable"] = false;
+            player["name"] = peer->name;
+            player["map"] = peer->map;
+            for (const auto *key : {"x", "y", "graphic"})
+                player[key] = peer->pose.value(key);
+            player["muted"] = admin.mutes.contains(peer->name, Qt::CaseInsensitive);
+            player["latency"] = peer->latency < 0 ? QJsonValue::Null : QJsonValue(peer->latency);
+            if (peer->latency >= 0) {
+                ++measured;
+                totalLatency += peer->latency;
+            }
+            player["battle"] = "";
+            if (const auto *fight = peer->battle.get()) {
+                const auto &enemy = project.enemies.at(fight->enemy - 1);
+                player["battle"] = enemy.name;
+                if (!seen.contains(fight)) {
+                    auto details = fight->snapshot();
+                    details["enemy"] = enemy.name;
+                    details["maxHp"] = enemy.hp;
+                    battles.append(details);
+                    seen.insert(fight);
+                }
+            }
+            players.append(player);
+        }
+        for (auto it = project.maps.cbegin(); it != project.maps.cend(); ++it)
+            maps.append(QJsonObject{{"id", it.key()},
+                                    {"name", it->name},
+                                    {"width", it->size.width()},
+                                    {"height", it->size.height()}});
+        for (int i = 0; i < project.items.size(); ++i)
+            items.append(QJsonObject{{"id", i + 1}, {"name", project.items.at(i).name}});
+        auto result = admin.metrics();
+        const bool running = listener.isListening();
+        result["ok"] = true;
+        result["running"] = running;
+        result["title"] = project.title;
+        result["worldId"] = project.worldId;
+        result["bind"] = bind.toString();
+        result["port"] = port;
+        result["capacity"] = limit;
+        result["uptime"] = running ? clock.elapsed() / 1000 : 0;
+        result["latency"] = measured ? QJsonValue(totalLatency / measured) : QJsonValue::Null;
+        result["backend"] = admin.store.backend();
+        result["players"] = players;
+        result["maps"] = maps;
+        result["items"] = items;
+        result["battles"] = battles;
+        result["bans"] = QJsonArray::fromStringList(admin.bans);
+        result["mutes"] = QJsonArray::fromStringList(admin.mutes);
+        result["rates"] = admin.rates;
+        result["logs"] = admin.logs;
+        result["backups"] = admin.store.backups();
+        return result;
+    }
+
+    QJsonObject command(const QJsonObject &request) {
+        const auto action = request["action"].toString();
+        const auto name = request["name"].toString().trimmed();
+        QString error;
+        if (action == "console") {
+            auto parsed = consoleCommand(request["command"].toString());
+            if (parsed.isEmpty())
+                return failure("Unknown command or arguments. Type help to see available commands.");
+            const auto verb = parsed.value("action").toString();
+            if (verb == "help")
+                return success("status, players, save, backup, broadcast <message>, "
+                               "kick|ban|unban|mute|unmute <name>, teleport <name> <map> <x> <y>");
+            if (verb == "status")
+                return success(QString("%1  |  %2/%3 online  |  %4")
+                                   .arg(listener.isListening() ? "Running" : "Stopped")
+                                   .arg(population)
+                                   .arg(limit)
+                                   .arg(admin.store.backend()));
+            if (verb == "players") {
+                QStringList names;
+                for (const auto &p : std::as_const(connections))
+                    if (p->active)
+                        names << p->name;
+                return success(names.isEmpty() ? "No players online." : names.join(", "));
+            }
+            return command(parsed);
+        }
+        if (action == "start")
+            return start(error) ? success("World started.") : failure(error);
+        if (action == "stop") {
+            if (!listener.isListening())
+                return failure("World is already stopped.");
+            if (!flush(error))
+                return failure(error);
+            pause();
+            return success("World saved and stopped.");
+        }
+        if (action == "save" || action == "backup") {
+            if (!flush(error))
+                return failure(error);
+            if (action == "save")
+                return success("World and characters saved.");
+            QString file;
+            if (!admin.store.backup(file))
+                return failure(file);
+            return success("Backup created: " + file);
+        }
+        if (action == "restore") {
+            if (listener.isListening())
+                return failure("Stop the world before restoring a backup.");
+            if (!admin.store.restore(name, error) || !reload(error))
+                return failure(error);
+            return success("Restored " + name + ". The world remains stopped.");
+        }
+        if (action == "rates") {
+            auto settings = admin.rates;
+            for (auto key : {"xp", "gold", "drop", "respawn"})
+                if (request.contains(key))
+                    settings[key] = request[key];
+            if (!validRates(settings))
+                return failure("Choose multipliers from 0 to 100 and a respawn time of 0 to 86400 seconds.");
+            if (!admin.update(admin.bans, admin.mutes, settings))
+                return failure("Could not save settings.");
+            worldRevision = ++serial;
+            return success("Gameplay rates updated.");
+        }
+        if (action == "broadcast") {
+            const auto text = request["text"].toString().simplified();
+            if (!listener.isListening() || text.isEmpty() || text.size() > wire::MaxChat)
+                return failure("Send a message of 1 to 240 characters while the world is running.");
+            const auto members = connections.values();
+            for (const auto &p : members)
+                if (p->active)
+                    send(*p, {{"type", "chat"}, {"name", "Server"}, {"text", text}});
+            return success(QString("Broadcast sent to %1 players.").arg(population));
+        }
+        if (!validPlayerName(name))
+            return failure("Choose a valid character name.");
+        Connection player;
+        for (const auto &p : std::as_const(connections))
+            if (p->active && !p->name.compare(name, Qt::CaseInsensitive)) {
+                player = p;
+                break;
+            }
+        if (action == "ban" || action == "unban" || action == "mute" || action == "unmute") {
+            auto bans = admin.bans, mutes = admin.mutes;
+            const bool block = action.endsWith("ban"), adding = !action.startsWith("un");
+            auto &list = block ? bans : mutes;
+            const auto it = std::find_if(list.begin(), list.end(), [&](const QString &n) {
+                return !n.compare(name, Qt::CaseInsensitive);
+            });
+            if (adding && it == list.end())
+                list.append(player ? player->name : name);
+            else if (!adding && it != list.end())
+                list.erase(it);
+            else
+                return failure("This restriction is already in the requested state.");
+            if (!admin.update(bans, mutes, admin.rates))
+                return failure("Cannot save moderation settings.");
+            if (player && action == "ban")
+                drop(*player, "This character has been banned.");
+            return success(
+                name + (block ? (adding ? " banned." : " unbanned.") : (adding ? " muted." : " unmuted.")));
+        }
+        if (!player)
+            return failure("Character is not online.");
+        if (action == "kick") {
+            drop(*player, "Disconnected by an administrator.");
+            return success(name + " kicked.");
+        }
+        if (action != "edit" && action != "teleport")
+            return failure("Unknown administration action.");
+        if (clock.elapsed() < player->pausedUntil)
+            return failure("Please wait until the map transition has finished.");
+        auto patch = request;
+        patch.remove("name");
+        QJsonObject result;
+        if (auto issue = player->game->administer(patch, result))
+            return failure(issue.message.left(240));
+        if (!capture(*player, true, error)) {
+            fail(*player, error);
+            return failure(error);
+        }
+        if (action == "teleport") {
+            player->pressed.clear();
+            player->held.clear();
+            player->lastDraws = {};
+        }
+        return success(name + (action == "edit" ? " updated." : " teleported."));
+    }
 };
 
 WorldServer::WorldServer(const Project &project, QObject *parent)
@@ -535,47 +804,27 @@ WorldServer::~WorldServer() {
     stop();
 }
 bool WorldServer::listen(const QHostAddress &address, quint16 port, const QString &storageDir, QString &error,
-                         int maxPlayers) {
+                         int maxPlayers, const QString &database) {
     auto &s = *impl;
-    if (s.listener.isListening() || storageDir.isEmpty() || maxPlayers < 1 || maxPlayers > 256) {
-        error = "Choose a world directory and a limit of 1 to 256 players.";
-        return false;
-    }
-    QDir dir(storageDir);
-    auto lock = std::make_unique<QLockFile>(dir.filePath("server.lock"));
-    lock->setStaleLockTime(0);
-    if (!dir.mkpath(".") || !lock->tryLock()) {
-        error = "The world directory is busy or unavailable.";
-        return false;
-    }
-    QJsonObject record;
-    if (!loadRecord(dir.filePath("world.json"), record) ||
-        (!record.isEmpty() && (record["world"] != s.project.worldId || !record["values"].isObject() ||
-                               !validWorldValues(record["values"].toObject())))) {
-        error = "This world directory contains invalid data or belongs to another game.";
+    if (s.admin.store.isOpen() || storageDir.isEmpty() || maxPlayers < 1 || maxPlayers > 256) {
+        error = "Choose an unused world directory and a limit of 1 to 256 players.";
         return false;
     }
     if (auto issue = checkProjectScripts(s.project)) {
         error = issue.describe(s.project.scripts);
         return false;
     }
-    s.directory = dir;
-    s.values = record.value("values").toObject();
-    s.dirty = record.isEmpty();
-    if (!s.saveWorld()) {
-        error = "Cannot write world data.";
-        return false;
-    }
-    if (!s.listener.listen(address, port)) {
-        error = s.listener.errorString();
-        return false;
-    }
-    s.fingerprint = projectFingerprint(s.project);
-    s.lock = std::move(lock);
+    s.directory = storageDir;
+    s.bind = address;
+    s.port = port;
     s.limit = maxPlayers;
-    s.clock.start();
-    s.nextSave = SaveInterval;
-    s.timer.start(16);
+    if (!s.admin.store.open(storageDir, s.project.worldId, database, error))
+        return false;
+    s.fingerprint = projectFingerprint(s.project);
+    if (!s.reload(error) || !s.start(error)) {
+        s.admin.store.close();
+        return false;
+    }
     return true;
 }
 quint16 WorldServer::port() const {
@@ -584,17 +833,24 @@ quint16 WorldServer::port() const {
 int WorldServer::playerCount() const {
     return impl->population;
 }
+bool WorldServer::storageHealthy() const {
+    return impl->admin.store.healthy();
+}
 void WorldServer::stop() {
+    impl->pause();
+    impl->admin.store.close();
+}
+QJsonObject WorldServer::administer(const QJsonObject &request) {
     auto &s = *impl;
-    if (!s.lock)
-        return;
-    s.timer.stop();
-    s.listener.close();
-    const auto members = s.connections.values();
-    for (const auto &peer : members)
-        s.drop(*peer, "The world server stopped.");
-    if (!s.saveWorld())
-        emit warning("Cannot save shared world data.");
-    s.lock.reset();
+    if (!s.admin.store.isOpen())
+        return failure("No world is loaded.");
+    if (request["action"] == "status")
+        return s.status();
+    auto response = s.command(request);
+    if (response["ok"].toBool())
+        s.admin.log(response["message"].toString(), "admin");
+    else
+        s.admin.log(response["error"].toString(), "warning");
+    return response;
 }
 } // namespace rpg
